@@ -1,3 +1,5 @@
+**Sophia development fork:** see [SOPHIA.md](SOPHIA.md) for the independent shell-protocol boundary, adapter audit, and build baseline. Native Sophia support is not implemented yet.
+
 # Quickshell
 See the [website](https://quickshell.outfoxxed.me) for more information
 and installation instructions.
