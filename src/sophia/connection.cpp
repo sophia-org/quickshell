@@ -48,21 +48,24 @@ void collectOrphans(QObject* parent) {
 	if (getpid() != 1) return;
 	auto* timer = new QTimer(parent);
 	timer->setInterval(1000);
-	QObject::connect(timer, &QTimer::timeout, timer, [timer, last = pid_t(0)]() mutable {
+	QObject::connect(timer, &QTimer::timeout, timer, [timer, last = pid_t(0), seen = 0]() mutable {
 		siginfo_t info = {};
 		(void) waitid(P_ALL, 0, &info, WEXITED | WNOHANG | WNOWAIT);
-		// QProcess collects its own as soon as the event loop turns, and it has
-		// turned since the last look. So one seen twice belongs to nobody.
+		seen = info.si_pid != 0 && info.si_pid == last ? seen + 1 : 1;
+		last = info.si_pid;
+		// QProcess collects its own within two turns of the event loop: one for
+		// its start and one for its end. A timer runs once in a turn, so a child
+		// seen three times belongs to nobody.
 		// shortcut: Quickshell's PAM service waits for its child itself; collect
 		// by process id when a Sophia component uses it.
-		if (info.si_pid != 0 && info.si_pid == last) {
+		if (last != 0 && seen == 3) {
 			(void) waitpid(last, nullptr, WNOHANG);
 			last = 0;
+			seen = 0;
 			timer->start(0);
 			return;
 		}
-		last = info.si_pid;
-		timer->start(last != 0 ? 50 : 1000);
+		timer->start(last != 0 ? 20 : 1000);
 	});
 	timer->start();
 }

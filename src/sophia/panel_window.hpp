@@ -23,6 +23,9 @@ public:
 	explicit SophiaPanelWindow(QObject* parent = nullptr);
 
 	ProxiedWindow* createQQuickWindow() override;
+	// Never the old panel's on a reload: that one is drawn by the old panel's
+	// render control, and goes blank with it.
+	ProxiedWindow* retrieveWindow(QObject* /*oldInstance*/) override { return nullptr; }
 	void connectWindow() override;
 	void trySetWidth(qint32 implicitWidth) override;
 	void trySetHeight(qint32 implicitHeight) override;
