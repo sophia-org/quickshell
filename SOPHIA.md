@@ -255,3 +255,9 @@ Qt 6.11.2.
 - Local build log: `build/sophia-baseline/build.log`; complete test log:
   `build/sophia-baseline/Testing/Temporary/LastTest.log`. These are build
   artifacts, not checked-in claims of native shell conformance.
+
+Task limit. A protected Sophia login gives a bar 24 tasks and 128 MiB. With
+Qt's default pool the bar reached that task limit on 4 processors, and Session
+then failed its cleanup at logout. The plugin caps the pool at two threads.
+In the guest with 16 processors the bar peaked at 20 tasks and 79 MiB, with
+no limit event (`quickshell-konche-guest-20261231`, runs 110427 and 110615).

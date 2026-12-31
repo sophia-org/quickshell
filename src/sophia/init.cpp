@@ -1,6 +1,7 @@
 #include <qlist.h>
 #include <qqml.h>
 #include <qstring.h>
+#include <qthreadpool.h>
 #include <qtenvironmentvariables.h>
 
 #include "../core/plugin.hpp"
@@ -13,6 +14,10 @@ class SophiaPlugin: public QsEnginePlugin {
 
 	// Sophia gives a shell component its socket in this variable.
 	bool applies() override { return qEnvironmentVariableIsSet("SOPHIA_SHELL_9P_SOCKET"); }
+
+	// Sophia starts a component with a small task limit, and Qt's pool would
+	// otherwise grow with the number of processors.
+	void init() override { QThreadPool::globalInstance()->setMaxThreadCount(2); }
 
 	void registerTypes() override {
 		qmlRegisterType<qs::sophia::SophiaPanelInterface>(
