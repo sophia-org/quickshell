@@ -86,12 +86,8 @@ bool SophiaConnection::isLaunched() {
 }
 
 bool SophiaConnection::isLauncher() {
-#ifdef SOPHIA_LAUNCHER_PULL
 	// Session tells the bar how thick it is, and gives the launcher nothing.
 	return isLaunched() && !qEnvironmentVariableIsSet("SOPHIA_SHELL_BAR_THICKNESS");
-#else
-	return false;
-#endif
 }
 
 void SophiaConnection::prepare() {

@@ -2,7 +2,7 @@
 
 /* The application launcher on the protected pull path of Sophia's shell role.
  * Sophia owns the keyboard: it opens and closes the launcher and sends edits,
- * never keys. It needs the C SDK's private launcher profile. */
+ * never keys. */
 
 #include <stdint.h>
 

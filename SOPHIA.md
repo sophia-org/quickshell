@@ -142,10 +142,7 @@ Quickshell process with its own configuration. A process has one role: it is
 the launcher if Session launched it without `SOPHIA_SHELL_BAR_THICKNESS`, which
 only a bar, dock or edge gets. No panel or popup is shown in it.
 
-Build it with `-DSOPHIA_LAUNCHER_SDK=<source of the C SDK>` or
-`nix build .#sophia-launcher`. Its profile, `src/st1/launcher.h`, is private to
-the SDK and not installed. So the SDK is then built from that source for every
-role and linked in. Without the option nothing changes.
+It is in every Sophia build. It needs a C SDK with `sophia_shell_launcher.h`.
 
 ```qml
 import Quickshell
@@ -182,11 +179,13 @@ SophiaLauncherWindow {
 Session reads the applications once at its start. A program installed later is
 in the launcher after the next login. There are no icons in the list.
 
+With `-DSOPHIA_TEST_SDK=<source of the SDK in use>`,
 `src/sophia/test/launcher.c` runs `launcher.c` and the real SDK against a small
 Session on a socket: opening, typing, Enter, a click, closing, opening again, a
 new list while open, refused space, a cancelled loan, a refused picture, a lock
 during a loan and typing faster than pictures. `launcher_window.cpp` runs the Qt
-side. **It has not run in a Session yet.**
+side. It has run in Session guests with the
+SDK's earlier private profile, and not yet with this public one or on a real screen.
 
 ## Results retained on 2026-12-31
 

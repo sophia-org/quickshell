@@ -54,8 +54,6 @@
   # Sophia: the installed C SDK, see SOPHIA.md.
   withSophia ? false,
   sophiaDesktopSdk ? null,
-  # The source of that SDK, to build the application launcher too.
-  sophiaLauncherSdk ? null,
   # The source of one with shell revision 20, to follow drags and the wheel.
   sophiaPointerSdk ? null,
 }: let
@@ -123,7 +121,6 @@
       (lib.cmakeBool "X11" withX11)
       (lib.cmakeBool "SOPHIA" withSophia)
     ]
-    ++ lib.optional (sophiaLauncherSdk != null) (lib.cmakeFeature "SOPHIA_LAUNCHER_SDK" "${sophiaLauncherSdk}")
     ++ lib.optional (sophiaPointerSdk != null) (lib.cmakeFeature "SOPHIA_POINTER_SDK" "${sophiaPointerSdk}");
 
     # How to get debuginfo in gdb from a release build:

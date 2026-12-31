@@ -10,13 +10,12 @@
 #include <poll.h>
 
 #include "login.h"
-#include "sophia_shell_native_session.h"
-#include "sophia_shell_session.h"
-#include "st1/launcher.h"
+#include "sophia_shell_launcher.h"
 
 enum { QUEUE = 65536, PICTURES = 2, PERMIT_MARGIN_MS = 20, TURN_MS = 50, RETRY_MS = 500 };
 enum { TOP = 1 };
 enum { GRANTED = 1 };
+enum { TAKEN = 2, CANCELLED = 4 };
 enum { PREPARED = 1, PRESENTED = 2, REJECTED = 3 };
 enum { INVOKED = 1, DISMISSED = 2 };
 enum { ACCEPT = 17 };
@@ -26,7 +25,8 @@ enum use { FREE, OFFERED, ACCEPTED, RETIRING };
 struct key {
 	uint64_t opening, revision, catalog, facts, allocation, allocation_generation, version;
 };
-/* Sophia knows it by its place here, from 1, and by its generation. */
+/* Sophia knows it by its place here, from 1, and by its generation, which counts
+ * every loan of it. */
 struct picture {
 	enum use use;
 	uint64_t generation;
@@ -37,7 +37,7 @@ struct picture {
 static struct qs_launcher_host host;
 static struct sophia_ss session;
 static struct sophia_ns native;
-static struct sophia_launcher_pull pull;
+static struct sophia_ns_pull pull;
 static struct sophia_sf_outputs outputs;
 static struct {
 	uint64_t generation, qid;
@@ -47,7 +47,7 @@ static struct picture pictures[PICTURES];
 /* The picture that is lent, the one that Session decides on and the one on
  * screen, or -1. */
 static int lent = -1, pending = -1, shown = -1;
-static int running, ready, fetching, discovering, demanded, permitted;
+static int running, ready, fetching, demanded, permitted;
 /* All events were taken, and none waits for room to answer it. */
 static int drained;
 static uint64_t version, targets_generation;
@@ -113,6 +113,20 @@ static int outcome(const struct sophia_sf_candidate_outcome* v) {
 	return 0;
 }
 
+/* The loan is over, also when the launcher closed during it. */
+static int settled(const struct sophia_sf_resource_status* v) {
+	if (v->status != TAKEN && v->status != CANCELLED) return 0;
+	if (lent < 0 || v->resource_id != (uint64_t) lent + 1
+	    || v->resource_generation != pictures[lent].generation)
+		return fail("a loan ended that was not made");
+	pictures[lent].use = v->status == TAKEN ? ACCEPTED : FREE;
+	if (v->status == CANCELLED && sophia_ns_opening(&native)
+	    && pictures[lent].key.opening == sophia_ns_opening(&native)->opening)
+		retry_at = now_ms() + RETRY_MS;
+	lent = -1;
+	return 0;
+}
+
 static int released(const struct sophia_sf_resource_released* v) {
 	const int i = (int) v->resource_id - 1;
 	if (i < 0 || i >= PICTURES || pictures[i].generation != v->resource_generation) return 0;
@@ -160,6 +174,7 @@ static int event(const struct sophia_ns_event* e) {
 		if (e->current) demanded = permitted = r->value.frame_permit.state == GRANTED;
 		break;
 	case SOPHIA_NS_EV_CANDIDATE: status = outcome(&r->value.candidate_outcome); break;
+	case SOPHIA_NS_EV_RESOURCE: status = settled(&r->value.resource_status); break;
 	case SOPHIA_NS_EV_RESOURCE_RELEASED: status = released(&r->value.resource_released); break;
 	case SOPHIA_NS_EV_OTHER:
 		if (r->header.kind == SOPHIA_SF_OBJECT_PUBLISHED) {
@@ -245,7 +260,7 @@ static int fit(
 	slack = d > 1;
 	area = o->local_width * n / d * (o->local_height * n / d);
 	area = area / 100 * l->max_content_coverage_percent;
-	area = least(area, least(l->max_resource_bytes, SOPHIA_LAUNCHER_BYTES) / 4);
+	area = least(area, least(l->max_resource_bytes, SOPHIA_PANEL_BYTES) / 4);
 	width = least(width, least(l->max_width_px, l->max_popout_extent_px) - slack);
 	height = least(height, least(l->max_height_px, l->max_popout_extent_px) - slack);
 	width = least(width * d / n, o->local_width);
@@ -272,7 +287,7 @@ static int ask(const struct sophia_ns_obligations* o) {
 	uint64_t ticket = 0;
 	int status;
 	if (!opening || sophia_ns_allocation(&native) || o->allocation_due_ms || o->awaiting_invalidation
-	    || o->needs_facts || o->needs_catalog || lent >= 0 || discovering
+	    || o->needs_facts || o->needs_catalog || lent >= 0
 	    || (asked_opening == opening->opening && asked_facts == outputs.facts_generation))
 		return 0;
 	for (i = 0; i < outputs.output_count && i < 16; i++)
@@ -298,18 +313,17 @@ static int bind_loan(void) {
 	const struct sophia_sf_allocation_result* a = sophia_ns_allocation(&native);
 	int status;
 	if (a && (a->allocation_id != bound_id || a->allocation_generation != bound_generation)
-	    && lent < 0 && !discovering && asked_facts == outputs.facts_generation)
+	    && lent < 0 && asked_facts == outputs.facts_generation)
 	{
-		if (sophia_launcher_bind(&native, &pull, outputs.facts_generation))
-			return fail("the space given is not suitable");
+		status = bound_id ? sophia_ns_pull_rebind(&native)
+		                  : sophia_ns_pull_bind(&native, &pull, qs_login.source, SOPHIA_PANEL_BYTES);
+		if (status == SOPHIA_9P_BUSY) return 0;
+		/* Session starts the launcher again for the new place. */
+		if (status == SOPHIA_LAUNCHER_PLACE_CHANGED) return fail("the output changed");
+		if (status) return fail("the space given is not suitable");
 		bound_id = a->allocation_id;
 		bound_generation = a->allocation_generation;
-		discovering = 1;
 	}
-	if (!discovering) return 0;
-	status = sophia_launcher_ready(&native);
-	if (status && status != SOPHIA_9P_BUSY) return fail("the pixel loan is not for this space");
-	discovering = status == SOPHIA_9P_BUSY;
 	return 0;
 }
 
@@ -342,9 +356,11 @@ static int due(const struct sophia_ns_obligations* o) {
 static int offer(const struct sophia_ns_obligations* o) {
 	const struct sophia_sf_allocation_result* a = sophia_ns_allocation(&native);
 	const void* pixels;
+	uint8_t* source;
 	struct picture* p = NULL;
+	size_t bytes;
 	int i;
-	if (lent >= 0 || discovering || !drained || !due(o) || !a || a->allocation_id != bound_id
+	if (lent >= 0 || !sophia_ns_pull_ready(&native) || !drained || o->needs_facts || !due(o) || !a || a->allocation_id != bound_id
 	    || a->allocation_generation != bound_generation || asked_facts != outputs.facts_generation
 	    || now_ms() < retry_at)
 		return 0;
@@ -357,33 +373,15 @@ static int offer(const struct sophia_ns_obligations* o) {
 	pixels = host.paint(host.self, a->pixel_width, a->pixel_height, &p->rows);
 	if (!pixels) return 0;
 	i = (int) (p - pictures);
-	if (sophia_launcher_offer(
-	        &native,
-	        outputs.facts_generation,
-	        qs_login.source,
-	        pixels,
-	        (size_t) a->pixel_width * a->pixel_height * 4,
-	        (uint64_t) i + 1
-	    ))
+	bytes = (size_t) a->pixel_width * a->pixel_height * 4;
+	source = sophia_ns_pull_fill(&native, bytes);
+	if (!source) return fail("a picture could not be drawn");
+	memcpy(source, pixels, bytes);
+	if (sophia_ns_pull_offer(&native, (uint64_t) i + 1, ++p->generation))
 		return fail("a picture could not be lent");
 	p->key = current();
-	p->generation = pull.generations[i];
 	p->use = OFFERED;
 	lent = i;
-	return 0;
-}
-
-static int settle(void) {
-	int accepted = 0, status;
-	if (lent < 0) return 0;
-	status = sophia_launcher_finish(&native, &accepted);
-	if (status == SOPHIA_9P_BUSY) return 0;
-	if (status) return fail("the pixel loan was broken");
-	pictures[lent].use = accepted ? ACCEPTED : FREE;
-	if (!accepted && sophia_ns_opening(&native)
-	    && pictures[lent].key.opening == sophia_ns_opening(&native)->opening)
-		retry_at = now_ms() + RETRY_MS;
-	lent = -1;
 	return 0;
 }
 
@@ -395,7 +393,7 @@ static int show(const struct sophia_ns_obligations* o) {
 	int next = -1, status;
 	for (i = 0; i < PICTURES; i++)
 		if (pictures[i].use == ACCEPTED && is_current(&pictures[i])) next = (int) i;
-	if (next < 0 || pending >= 0 || !due(o) || now < retry_at) return 0;
+	if (next < 0 || !sophia_ns_pull_ready(&native) || pending >= 0 || !due(o) || now < retry_at) return 0;
 	if (!demanded) {
 		status = sophia_ns_demand(&native, 1, now, &ticket);
 		if (status == SOPHIA_9P_BUSY) return 0;
@@ -437,13 +435,13 @@ static int advance(void) {
 	if (sophia_ns_obligations(&native, &o)) return fail("the connection ended");
 	/* The edit was made and its answer lost. Nothing can put that right. */
 	if (o.lost_acks) return fail("Session did not take an answer");
-	return retire() || ask(&o) || bind_loan() || offer(&o) || settle() || show(&o) ? -1 : 0;
+	return retire() || ask(&o) || bind_loan() || offer(&o) || show(&o) ? -1 : 0;
 }
 
 int qs_launcher_start(const struct qs_launcher_host* h) {
 	const size_t bytes = sophia_ss_storage_bytes(MSIZE, QUEUE);
 	struct sophia_ss_config config = {
-	    .offer = {19, 19, SOPHIA_LAUNCHER_PULL_MASK},
+	    .offer = sophia_launcher_hello(),
 	    .profile = SOPHIA_SF_LAUNCHER,
 	    .msize = MSIZE,
 	    .queue_slots = 8,
@@ -468,7 +466,7 @@ short qs_launcher_events(void) { return running ? sophia_ss_poll_events(&session
 /* Closed, and nothing is left to do. */
 static int idle(void) {
 	int i;
-	if (!ready || !drained || fetching || discovering || demanded || lent >= 0 || pending >= 0
+	if (!ready || !drained || fetching || demanded || lent >= 0 || pending >= 0
 	    || ticket_count || sophia_ns_opening(&native))
 		return 0;
 	for (i = 0; i < PICTURES; i++)

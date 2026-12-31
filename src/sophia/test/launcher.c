@@ -68,7 +68,7 @@ int qs_login_start(const char* component) {
 	qs_login.role.phase = 2;
 	qs_login.role.fid_count = 1;
 	qs_login.role.fids[0] = qs_login.root = ROOT;
-	qs_login.source = calloc(1, SOPHIA_LAUNCHER_BYTES);
+	qs_login.source = calloc(1, SOPHIA_PANEL_BYTES);
 	fake.peer.fd = fds[1];
 	peer_bind(&fake.peer, ROOT, F_ROOT);
 	return 0;
@@ -251,6 +251,7 @@ static void give_space(const struct sophia_sf_native_allocation_request* v) {
 		    10
 		);
 		fake.peer.discovery = fake.discovery;
+		fake.peer.discovery_bytes = sizeof fake.discovery;
 	}
 	push(SOPHIA_SF_ALLOCATION_RESULT, &r);
 }
@@ -474,7 +475,7 @@ on_paint(void* self, uint32_t width, uint32_t height, struct qs_launcher_rows* r
 /* Signed in, with the applications read and the launcher closed. */
 static void begin(void) {
 	static const struct sophia_sf_negotiated welcome =
-	    {19, PEER_EPOCH, SOPHIA_LAUNCHER_PULL_MASK, 16, 128, 16, 1};
+	    {19, PEER_EPOCH, SOPHIA_LAUNCHER_CAPABILITIES, 16, 128, 16, 1};
 	const struct qs_launcher_host h =
 	    {NULL, on_catalog, on_opened, on_closed, on_input, on_size, on_paint};
 	struct sophia_sf_record r;
