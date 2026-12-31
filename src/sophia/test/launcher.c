@@ -8,6 +8,14 @@
 
 #include <sys/wait.h>
 
+#include "sophia_shell_launcher.h"
+
+/* So many offers find no room for the request. */
+static int busy_offers;
+static int offer_or_busy(struct sophia_ns* n, uint64_t id, uint64_t generation) {
+	return busy_offers && busy_offers-- ? SOPHIA_9P_BUSY : sophia_ns_pull_offer(n, id, generation);
+}
+#define sophia_ns_pull_offer offer_or_busy
 #include "../launcher.c"
 
 #define CHECK(what)                                                                                \
@@ -660,6 +668,14 @@ static void cancelled_loan_is_tried_later(void) {
 	CHECK(fake.presented == 1 && fake.offers == 2 && now_ms() >= start + RETRY_MS);
 }
 
+static void busy_offer_is_drawn_again(void) {
+	begin();
+	busy_offers = 3;
+	open_launcher();
+	settle_down();
+	CHECK(!busy_offers && ui.paints == 4 && fake.offers == 1 && fake.generation == 1);
+	CHECK(fake.presented == 1);
+}
 static void refused_picture_does_not_spin(void) {
 	begin();
 	fake.reject_frames = 1;
@@ -744,6 +760,7 @@ int main(void) {
 	    new_catalog_waits_for_the_next_opening,
 	    refused_space_is_not_asked_for_again,
 	    cancelled_loan_is_tried_later,
+	    busy_offer_is_drawn_again,
 	    refused_picture_does_not_spin,
 	    lock_during_a_loan,
 	    fast_typing_draws_once,

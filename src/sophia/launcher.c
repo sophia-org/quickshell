@@ -359,8 +359,9 @@ static int offer(const struct sophia_ns_obligations* o) {
 	uint8_t* source;
 	struct picture* p = NULL;
 	size_t bytes;
-	int i;
-	if (lent >= 0 || !sophia_ns_pull_ready(&native) || !drained || o->needs_facts || !due(o) || !a || a->allocation_id != bound_id
+	int i, status;
+	if (lent >= 0 || !sophia_ns_pull_ready(&native) || !drained || o->needs_facts || !due(o) || !a
+	    || a->allocation_id != bound_id
 	    || a->allocation_generation != bound_generation || asked_facts != outputs.facts_generation
 	    || now_ms() < retry_at)
 		return 0;
@@ -377,8 +378,13 @@ static int offer(const struct sophia_ns_obligations* o) {
 	source = sophia_ns_pull_fill(&native, bytes);
 	if (!source) return fail("a picture could not be drawn");
 	memcpy(source, pixels, bytes);
-	if (sophia_ns_pull_offer(&native, (uint64_t) i + 1, ++p->generation))
-		return fail("a picture could not be lent");
+	status = sophia_ns_pull_offer(&native, (uint64_t) i + 1, p->generation + 1);
+	if (status) {
+		/* Without room for the request, draw again on a later turn. */
+		sophia_ns_pull_abort(&native);
+		return status == SOPHIA_9P_BUSY ? 0 : fail("a picture could not be lent");
+	}
+	p->generation++;
 	p->key = current();
 	p->use = OFFERED;
 	lent = i;
