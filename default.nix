@@ -54,6 +54,8 @@
   # Sophia: the installed C SDK, see SOPHIA.md.
   withSophia ? false,
   sophiaDesktopSdk ? null,
+  # The source of that SDK, to build the application launcher too.
+  sophiaLauncherSdk ? null,
 }: let
   withCrashHandler = withCrashReporter && cpptrace != null && lib.strings.compareVersions cpptrace.version "0.7.2" >= 0;
 
@@ -118,7 +120,8 @@
       (lib.cmakeBool "I3" withI3)
       (lib.cmakeBool "X11" withX11)
       (lib.cmakeBool "SOPHIA" withSophia)
-    ];
+    ]
+    ++ lib.optional (sophiaLauncherSdk != null) (lib.cmakeFeature "SOPHIA_LAUNCHER_SDK" "${sophiaLauncherSdk}");
 
     # How to get debuginfo in gdb from a release build:
     # 1. build `quickshell.debug`

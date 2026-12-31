@@ -41,6 +41,13 @@
         withHyprland = false;
         withI3 = false;
       };
+
+      # The same with Sophia's application launcher. It needs a private profile
+      # of the SDK, which is linked in and never installed.
+      sophia-launcher = sophia.override {
+        sophiaDesktopSdk = null;
+        sophiaLauncherSdk = sophia-desktop-sdk-c;
+      };
     });
 
     devShells = forEachSystem (system: pkgs: rec {

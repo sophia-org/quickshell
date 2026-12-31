@@ -6,6 +6,9 @@
 
 #include "../core/plugin.hpp"
 #include "connection.hpp"
+#ifdef SOPHIA_LAUNCHER_PULL
+#include "launcher_window.hpp"
+#endif
 #include "panel_window.hpp"
 #include "popup_window.hpp"
 
@@ -38,6 +41,15 @@ class SophiaPlugin: public QsEnginePlugin {
 		    0,
 		    "PopupWindow"
 		);
+
+#ifdef SOPHIA_LAUNCHER_PULL
+		qmlRegisterType<qs::sophia::SophiaLauncherWindow>(
+		    "Quickshell._SophiaOverlay",
+		    1,
+		    0,
+		    "SophiaLauncherWindow"
+		);
+#endif
 
 		qmlRegisterModuleImport(
 		    "Quickshell",

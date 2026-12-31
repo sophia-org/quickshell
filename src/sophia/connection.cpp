@@ -84,6 +84,15 @@ bool SophiaConnection::isLaunched() {
 	return qEnvironmentVariableIsSet("SOPHIA_LAUNCH_AUTH_FD");
 }
 
+bool SophiaConnection::isLauncher() {
+#ifdef SOPHIA_LAUNCHER_PULL
+	// Session tells the bar how thick it is, and gives the launcher nothing.
+	return isLaunched() && !qEnvironmentVariableIsSet("SOPHIA_SHELL_BAR_THICKNESS");
+#else
+	return false;
+#endif
+}
+
 void SophiaConnection::prepare() {
 	if (!isLaunched()) return;
 	qs_sophia_private();
@@ -112,6 +121,7 @@ void SophiaConnection::quit(int code) {
 	this->timer.stop();
 	if (this->readable != nullptr) this->readable->setEnabled(false);
 	if (this->writable != nullptr) this->writable->setEnabled(false);
+	emit this->stopping();
 	services::ServicesClient::instance()->stop();
 	qs_sophia_stop();
 	// Quickshell's own way out, as for its kill command.
@@ -121,7 +131,7 @@ void SophiaConnection::quit(int code) {
 }
 
 void SophiaConnection::offer(SophiaPanelWindow* panel) {
-	if (this->failed || !isLaunched()) return;
+	if (this->failed || !isLaunched() || isLauncher()) return;
 	if (!this->offered.contains(panel)) {
 		this->offered.append(panel);
 		QObject::connect(panel, &QObject::destroyed, this, [this] {
@@ -194,7 +204,7 @@ void SophiaConnection::choose() {
 }
 
 void SophiaConnection::offer(SophiaPopupWindow* popup) {
-	if (this->failed || !isLaunched()) return;
+	if (this->failed || !isLaunched() || isLauncher()) return;
 	if (popup != nullptr && !popup->isVisibleDirect()) this->popups.removeAll(popup);
 	else if (popup != nullptr && !this->popups.contains(popup)) this->popups.append(popup);
 	if (this->arranging) return;

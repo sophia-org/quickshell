@@ -35,8 +35,8 @@ namespace {
 
 constexpr auto SIZE = QSize(640, 24);
 
-// Stands in for session.c: all of session.h is defined here, so the linker
-// leaves the real one in its library. It grants the bar its space, shows each
+// Stands in for session.c: all that it has of session.h is defined here, so the
+// linker leaves the real one in its library. It grants the bar its space, shows each
 // picture at once unless told to cancel, and delivers a click on request.
 struct {
 	qs_sophia_host host {};
@@ -64,10 +64,6 @@ struct {
 } // namespace
 
 extern "C" {
-void qs_sophia_private() {}
-void qs_sophia_interrupt() {}
-int qs_sophia_interrupted() { return 0; }
-const sophia_la_client* qs_sophia_login() { return nullptr; }
 short qs_sophia_events() { return 0; }
 int qs_sophia_timeout() { return 5; }
 void qs_sophia_dirty(uint32_t surface) {
@@ -203,6 +199,7 @@ void click(quint64 id) {
 
 void TestSophiaBar::initTestCase() {
 	qputenv("SOPHIA_LAUNCH_AUTH_FD", "3");
+	qputenv("SOPHIA_SHELL_BAR_THICKNESS", "24");
 	qunsetenv("SOPHIA_SERVICE_9P_SOCKET");
 }
 

@@ -135,6 +135,59 @@ The first Nix attempt on this host stopped before configuration because
 `/var/nix/daemon-socket/socket` was absent; the operator supplied Void packages
 instead. The flake lock was not changed.
 
+## The application launcher
+
+Session starts the launcher as a component of its own, so it is a second
+Quickshell process with its own configuration. A process has one role: it is
+the launcher if Session launched it without `SOPHIA_SHELL_BAR_THICKNESS`, which
+only a bar, dock or edge gets. No panel or popup is shown in it.
+
+Build it with `-DSOPHIA_LAUNCHER_SDK=<source of the C SDK>` or
+`nix build .#sophia-launcher`. Its profile, `src/st1/launcher.h`, is private to
+the SDK and not installed. So the SDK is then built from that source for every
+role and linked in. Without the option nothing changes.
+
+```qml
+import Quickshell
+import Quickshell.Services.Sophia
+
+SophiaLauncherWindow {
+  implicitWidth: 644
+  implicitHeight: 480
+  color: "transparent"
+  // ... for each application shown:
+  // SophiaLauncherRow { anchors.fill: parent; slot: app.slot; selected: isCurrent }
+}
+```
+
+- `SophiaLauncher` has `opened`, `query`, `cursor` and `applications`, each
+  application with `slot`, `label`, `keywords` and `available`. Its signals are
+  `previous`, `next`, `previousPage`, `nextPage`, `first` and `last`.
+- Sophia sends edits and never keys. The adapter applies those that change the
+  text. Escape, Enter and clicks on a row are Sophia's own: it closes the
+  launcher or starts the application, and the shell hears only that it closed.
+- `SophiaLauncherRow` marks what shows an application. Sophia refuses a picture
+  with a row that is not available, is there twice or overlaps another, so
+  those are left out, and so are rows after the first 32. It also wants one row
+  selected. If none that can be seen is, no rows are sent and Enter does nothing.
+- The window is asked for in the middle of the screen, at its implicit size
+  when the launcher opens. It is at most 1,024 pixels a side, 4 MiB and half of
+  the screen, and keeps its size until the launcher closes. Bind the implicit
+  size directly: one that only a layout's next pass knows comes too late.
+- A picture is drawn right after the edits that it shows, so an animation would
+  be caught at its start. Each later change is another picture, for which
+  Sophia gives the keys anew. Animate nothing, not even the cursor.
+- While it is closed it draws nothing and has no timer.
+
+Session reads the applications once at its start. A program installed later is
+in the launcher after the next login. There are no icons in the list.
+
+`src/sophia/test/launcher.c` runs `launcher.c` and the real SDK against a small
+Session on a socket: opening, typing, Enter, a click, closing, opening again, a
+new list while open, refused space, a cancelled loan, a refused picture, a lock
+during a loan and typing faster than pictures. `launcher_window.cpp` runs the Qt
+side. **It has not run in a Session yet.**
+
 ## Results retained on 2026-12-31
 
 **Workspaces.** They ran in a Session guest on 2026-12-31. The bar's connection already carries

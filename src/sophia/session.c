@@ -3,23 +3,17 @@
 #define _POSIX_C_SOURCE 200809L
 #include "session.h"
 #include <errno.h>
-#include <limits.h>
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
-#include <fcntl.h>
 #include <poll.h>
-#include <unistd.h>
 
-#include "sophia_desktop_connection.h"
-#include "sophia_launch_auth.h"
+#include "login.h"
 #include "sophia_shell_panel.h"
 #include "sophia_shell_session.h"
 
-enum { MSIZE = 8192, QUEUE = 65536, OBJECTS = 65536, REPLY_MS = 5000, RETRY_MS = 1000 };
+enum { QUEUE = 65536, OBJECTS = 65536, RETRY_MS = 1000 };
 enum { CREATE = 1, RELEASE = 3 };
 enum { GRANTED = 1, REFUSED = 2, RELEASED = 3, INVALIDATED = 4 };
 enum { PREPARED = 1, PRESENTED = 2 };
@@ -35,9 +29,6 @@ struct picture {
 typedef struct sophia_sf_allocation_result allocation;
 
 static struct qs_sophia_host host;
-static struct sophia_9p_client role, relay;
-static struct sophia_la_client auth;
-static struct sophia_session_pins pins = {{-1, -1}};
 static struct sophia_ss session;
 static struct sophia_ss_panel panel;
 static struct sophia_sf_outputs outputs;
@@ -51,7 +42,6 @@ static struct qs_sophia_target frame_targets[MAX_TARGETS], shown_targets[MAX_TAR
 static uint32_t frame_count, shown_count;
 /* The set of workspaces that the host has. */
 static uint64_t workspaces_generation;
-static volatile sig_atomic_t interrupted;
 /* The frame that Session is deciding on, or one with no pictures. */
 static struct picture* frame[SURFACES];
 static unsigned presented;
@@ -69,75 +59,6 @@ static uint64_t asked_popout, granted_popout;
 static int popout_dismissed, popout_bound;
 static uint32_t last_drawn;
 static uint64_t stream;
-static void* source;
-
-static int fail(const char* what) {
-	fprintf(stderr, "quickshell-sophia: %s\n", what);
-	return -1;
-}
-static uint64_t now_ms(void) {
-	struct timespec t;
-	if (clock_gettime(CLOCK_MONOTONIC, &t)) exit(EXIT_FAILURE);
-	return (uint64_t) t.tv_sec * 1000 + (uint64_t) t.tv_nsec / 1000000;
-}
-static long number(const char* name, long least) {
-	const char* value = getenv(name);
-	long n;
-	if (!value || !*value || value[strspn(value, "0123456789")]) return -1;
-	errno = 0;
-	n = strtol(value, NULL, 10);
-	return errno || n < least || n > INT_MAX ? -1 : n;
-}
-
-static int login(uint32_t* root) {
-	static unsigned char relay_storage[9 * 4096];
-	struct sophia_desktop_endpoint endpoint;
-	struct sophia_desktop_connection connection = {.fd = -1};
-	const long channel = number("SOPHIA_LAUNCH_AUTH_FD", 3);
-	const long pixels = number("SOPHIA_PIXEL_SOURCE_FD", 3);
-	const size_t bytes = sophia_9p_storage_bytes(MSIZE, SOPHIA_SS_REQUESTS);
-	void* storage = malloc(bytes);
-	uint64_t until = now_ms() + REPLY_MS;
-	int state;
-	thickness = (int) number("SOPHIA_SHELL_BAR_THICKNESS", 1);
-	if (sophia_desktop_shell_environment(&endpoint)) return fail("no shell endpoint");
-	if (channel < 0 || pixels < 0 || channel == pixels || thickness < 0 || !storage)
-		return fail("the launch descriptors are missing");
-	if (sophia_panel_source_map((int) pixels, &source))
-		return fail("the pixel source is not suitable");
-	if (fcntl((int) channel, F_SETFD, FD_CLOEXEC) || fcntl((int) pixels, F_SETFD, FD_CLOEXEC))
-		return fail("the launch descriptors cannot be kept private");
-	state = sophia_desktop_connection_begin(&connection, endpoint.path);
-	while (state == SOPHIA_DESKTOP_CONNECTING || state == SOPHIA_DESKTOP_CONNECT_RETRY) {
-		struct pollfd fd = {connection.fd, 0, 0};
-		if (interrupted) return fail("stopped during sign-in");
-		if (now_ms() >= until) return fail("Session did not accept the connection");
-		fd.events = sophia_desktop_connection_events(&connection);
-		(void) poll(&fd, 1, SOPHIA_DESKTOP_CONNECT_RETRY_MS);
-		state = state == SOPHIA_DESKTOP_CONNECTING
-		          ? sophia_desktop_connection_finish(&connection, fd.revents)
-		          : sophia_desktop_connection_begin(&connection, endpoint.path);
-	}
-	if (state != SOPHIA_DESKTOP_CONNECTED) return fail("the shell endpoint refused the connection");
-	state = sophia_desktop_connection_take(&connection);
-	if (sophia_session_pins_open(&pins, state, (int) channel))
-		return fail("the endpoint and the launcher are not one Session");
-	if (sophia_9p_init(&role, state, MSIZE, SOPHIA_SS_REQUESTS, SOPHIA_SS_FIDS, storage, bytes)
-	    || sophia_9p_init(&relay, (int) channel, 4096, 4, 8, relay_storage, sizeof relay_storage)
-	    || sophia_la_init(&auth, &role, &relay, "shell", "bar", now_ms()))
-		return fail("sign-in did not start");
-	while (!sophia_la_ready(&auth)) {
-		struct pollfd fds[2] = {{role.fd, POLLIN, 0}, {relay.fd, POLLIN, 0}};
-		if (interrupted) return fail("stopped during sign-in");
-		if (now_ms() >= until + REPLY_MS) return fail("sign-in did not finish");
-		if (sophia_9p_wants_write(&role)) fds[0].events |= POLLOUT;
-		if (sophia_9p_wants_write(&relay)) fds[1].events |= POLLOUT;
-		if ((poll(fds, 2, 20) < 0 && errno != EINTR) || sophia_la_service(&auth, now_ms(), 65536))
-			return fail("sign-in was refused");
-	}
-	*root = sophia_la_root(&auth);
-	return 0;
-}
 
 /* Never call this with the function that writes the ticket as its first
  * argument: the order in which arguments are evaluated is unspecified. */
@@ -681,7 +602,7 @@ static int advance(void) {
 		    &panel,
 		    &sites[BAR],
 		    outputs.facts_generation,
-		    source,
+		    qs_login.source,
 		    SOPHIA_PANEL_BYTES
 		);
 		bound = !status;
@@ -733,17 +654,6 @@ static int advance(void) {
 	return 0;
 }
 
-void qs_sophia_private(void) {
-	const long channel = number("SOPHIA_LAUNCH_AUTH_FD", 3);
-	const long pixels = number("SOPHIA_PIXEL_SOURCE_FD", 3);
-	if (channel >= 0) (void) fcntl((int) channel, F_SETFD, FD_CLOEXEC);
-	if (pixels >= 0) (void) fcntl((int) pixels, F_SETFD, FD_CLOEXEC);
-}
-
-void qs_sophia_interrupt(void) { interrupted = 1; }
-
-int qs_sophia_interrupted(void) { return interrupted != 0; }
-
 int qs_sophia_start(const struct qs_sophia_host* h) {
 	const size_t bytes = sophia_ss_storage_bytes(MSIZE, QUEUE);
 	struct sophia_ss_config config = {
@@ -754,20 +664,19 @@ int qs_sophia_start(const struct qs_sophia_host* h) {
 	    .object_capacity = OBJECTS
 	};
 	void* storage = malloc(bytes);
-	uint32_t root = 0;
 	if (running) return -1;
 	host = *h;
-	if (login(&root)) return -1;
+	thickness = (int) number("SOPHIA_SHELL_BAR_THICKNESS", 1);
+	if (thickness < 0) return fail("the bar has no thickness");
+	if (qs_login_start("bar")) return -1;
 	config.offer = sophia_panel_hello();
 	config.object_storage = malloc(OBJECTS);
 	if (!storage || !config.object_storage
-	    || sophia_ss_open_attached(&session, &role, root, &config, storage, bytes))
+	    || sophia_ss_open_attached(&session, &qs_login.role, qs_login.root, &config, storage, bytes))
 		return fail("the shell session did not start");
 	running = 1;
 	return sophia_ss_poll_fd(&session);
 }
-
-const struct sophia_la_client* qs_sophia_login(void) { return &auth; }
 
 short qs_sophia_events(void) { return running ? sophia_ss_poll_events(&session) : 0; }
 
@@ -804,6 +713,5 @@ void qs_sophia_stop(void) {
 	if (!running) return;
 	running = 0;
 	sophia_ss_close(&session);
-	if (source) (void) sophia_panel_source_unmap(source);
-	sophia_session_pins_close(&pins);
+	qs_login_end();
 }

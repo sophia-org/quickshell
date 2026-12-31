@@ -39,13 +39,20 @@ public:
 	// Before any QML runs: keep the launch descriptors private and answer
 	// Session's request to stop.
 	static void prepare();
-	// Session started this process, so there is a bar to be.
+	// Session started this process, so there is a bar to be, or the launcher.
 	static bool isLaunched();
+	// It started this process as its application launcher. A launcher has no bar.
+	static bool isLauncher();
+	// End the session and the process.
+	void quit(int code);
 
 	// A panel appeared, went away or changed.
 	void offer(SophiaPanelWindow* panel);
 	// A popup was shown, was hidden or wants another size.
 	void offer(SophiaPopupWindow* popup);
+
+signals:
+	void stopping();
 
 private:
 	// A rectangle that can be clicked, and the item it stands for.
@@ -66,7 +73,6 @@ private:
 	SophiaConnection();
 	void choose();
 	bool start();
-	void quit(int code);
 	void turn();
 	void arrange();
 	[[nodiscard]] struct qs_sophia_popout place(SophiaPopupWindow* popup) const;
