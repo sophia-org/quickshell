@@ -809,9 +809,19 @@ int qs_sophia_start(const struct qs_sophia_host* h) {
 short qs_sophia_events(void) { return running ? sophia_ss_poll_events(&session) : 0; }
 
 int qs_sophia_timeout(void) {
-	const int wait = running ? sophia_ss_timeout(&session, now_ms()) : -1;
-	/* A retry after a cancelled frame is not something the SDK knows of. */
-	return wait < 0 || wait > 1000 ? 1000 : wait;
+	const uint64_t now = now_ms();
+	const int wait = running ? sophia_ss_timeout(&session, now) : -1;
+	int most = 1000;
+	/* The SDK does not know of a retry after a cancelled frame. Every event starts
+	 * the caller's timer again, so say what is left of the pause. One that ended
+	 * since the last step gets a turn at once, and only one. */
+	if (retry_at > now) {
+		if (retry_at - now < 1000) most = (int) (retry_at - now);
+	} else if (retry_at) {
+		retry_at = 0;
+		most = 0;
+	}
+	return wait < 0 || wait > most ? most : wait;
 }
 
 int qs_sophia_turn(void) {

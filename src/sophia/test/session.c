@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../login.h"
 #include "sophia_shell_panel.h"
 #include "sophia_shell_session.h"
 #ifdef SOPHIA_TARGET_POINTER
@@ -336,6 +337,17 @@ static int fake_r20_answer(
 #define sf_r20_panel_ack fake_r20_ack
 #define sf_r20_panel_answer fake_r20_answer
 #endif
+/* The real clock, moved on by a test. */
+static uint64_t skipped;
+static uint64_t fake_now(void) { return now_ms() + skipped; }
+static int sdk_wait = -1;
+static int fake_timeout(const struct sophia_ss* s, uint64_t now) {
+	(void) s;
+	(void) now;
+	return sdk_wait;
+}
+#define now_ms fake_now
+#define sophia_ss_timeout fake_timeout
 #define sophia_ss_limits fake_limits
 #define sophia_ss_submit fake_submit
 #define sophia_ss_object fake_object
@@ -864,6 +876,66 @@ static void follows_the_pointer(void) {
 }
 #endif
 
+/* A pause ends when it is due, however many events come during it. */
+static void retries_when_due(void) {
+	const unsigned before = fake.frames;
+	int i, wait, last = 1001;
+	retry_at = 0;
+	/* With no retry to make, only the SDK shortens the wait. */
+	CHECK(qs_sophia_timeout() == 1000);
+	sdk_wait = 2000;
+	CHECK(qs_sophia_timeout() == 1000);
+	sdk_wait = 5;
+	CHECK(qs_sophia_timeout() == 5);
+	sdk_wait = -1;
+
+	fake.hold_frames = 1;
+	qs_sophia_dirty(BAR);
+	settle(1);
+	CHECK(frame[BAR]);
+	decide(0);
+	settle(1);
+	/* Session cancelled it. Events that have nothing to do with it follow. */
+	for (i = 0; i < 9; i++) {
+		CHECK(!deliver() && !advance() && !frame[BAR]);
+		wait = qs_sophia_timeout();
+		CHECK(wait > 0 && wait < last && wait <= 1000 - 100 * i);
+		last = wait;
+		skipped += 100;
+	}
+	/* What the SDK needs sooner still comes first. */
+	sdk_wait = 3;
+	CHECK(qs_sophia_timeout() == 3);
+	sdk_wait = -1;
+	/* It falls due after a step that was too early: one turn at once, not a loop. */
+	CHECK(!advance() && !frame[BAR]);
+	skipped += 200;
+	CHECK(!qs_sophia_timeout() && qs_sophia_timeout() == 1000);
+	settle(1);
+	CHECK(frame[BAR]);
+	fake.hold_frames = 0;
+	decide(1);
+	settle(1);
+	CHECK(fake.frames == before + 2 && !retry_at);
+
+	/* A press outside the popout still ends the pause early. */
+	want(31);
+	settle(1);
+	CHECK(fake.screen[1]);
+	fake.hold_frames = 1;
+	qs_sophia_dirty(BAR);
+	settle(1);
+	CHECK(frame[BAR]);
+	decide(0);
+	settle(1);
+	CHECK(!frame[BAR] && retry_at && qs_sophia_timeout() > 900);
+	fake.hold_frames = 0;
+	action(fake.popout, 0, DISMISSED);
+	settle(1);
+	CHECK(!retry_at && !fake.screen[1] && !dirty[BAR] && qs_sophia_timeout() == 1000);
+	still_works();
+}
+
 int main(void) {
 	host = (struct qs_sophia_host) {
 	    .granted = on_granted,
@@ -893,6 +965,7 @@ int main(void) {
 	press_outside();
 	taken_away();
 	refused();
+	retries_when_due();
 #ifdef SOPHIA_TARGET_POINTER
 	follows_the_pointer();
 #endif
