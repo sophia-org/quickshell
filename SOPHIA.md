@@ -137,6 +137,24 @@ instead. The flake lock was not changed.
 
 ## Results retained on 2026-12-31
 
+**A build without Wayland or X11.** Configured with `-DWAYLAND=OFF -DX11=OFF
+-DI3=OFF -DSOPHIA=ON` in `build/sophia-portable`, Quickshell builds and its
+12 suites pass offscreen. In such a build the Sophia module supplies small
+`Quickshell.Wayland` and `Quickshell.Hyprland` modules of its own, under
+`src/sophia/compat/`, so that a shell written for those two still loads
+unchanged. The first accepts the layer-shell values set on a panel (layer,
+namespace, keyboard focus, cursor shape) and keeps them on the panel; nothing
+reads them yet. The second answers the Hyprland names with empty lists and
+commands that do nothing. A build with the real modules gets neither.
+
+Omarchy's Quickshell shell (its `quattro` branch, unmodified) loaded on that
+build in an empty home directory and reached "Configuration Loaded" with no
+failed component. What it still reported: `ToplevelManager` is not defined,
+two Hyprland signals the stand-in lacks, a missing default `shell.json`, and
+six commands that were not installed. No picture of it was captured, so
+whether its bar draws correctly is not known. The stand-ins have no test of
+their own beyond that load.
+
 **A panel window without a connection.** With `SOPHIA_SHELL_9P_SOCKET` set,
 the module registers `PanelWindow`. Such a panel is never shown natively. It
 spans its output along an axis anchored at both ends, draws when its scene
