@@ -136,11 +136,12 @@ Base: upstream `9b0f339b19057f4731bf3b48293307d7ef241671` merged into `sophia`.
 Qt 6.11.2.
 
 - Native Debug build with tests enabled: passed.
-- Qt offscreen and software CTest: **8 of 9 suites passed** (9 of 10 with
-  the new one), as on the
-  September base. `TestPopupWindow::moveWithParent` still fails at
-  `src/window/test/popupwindow.cpp:115`: actual x = 12, expected x = 20. Its
-  cause is not established. Step 4 above characterizes it first.
+- Qt offscreen and software CTest: 8 of 9 suites passed on the merged base,
+  as in September, and **all 10 pass now**. `TestPopupWindow::moveWithParent`
+  failed because a popup follows its parent at the next polish, and the test
+  compared within the same call. Printed positions showed the popup at 12
+  before an event loop turn and at 20 after one. The test now waits with
+  `QTRY_COMPARE`. The popup code is unchanged.
 - Log: `build/sophia-baseline/a0-2026-12-31.log`, a build artifact.
 
 ## Results retained on 2026-09-05
