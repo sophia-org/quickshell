@@ -146,12 +146,18 @@ that target. It lies above every other item, because Omarchy's bar covers each
 widget with one press handler, and no item sees the click. The wheel does
 nothing: it needs a permission that the bar does not have.
 
+**A panel that Sophia cannot show.** Sophia gives the bar one strip that
+reserves the top edge. Every other `PanelWindow` is shown nowhere. Under Session
+the adapter says so once for each and does not draw it. The window and its items
+still exist, because the shell's own QML makes them.
+
 **A popup as the bar's popout, not yet run in a Session.** `PopupWindow`
 anchored to the bar is shown as Sophia's one popout. The newest popup closes
 the one before it. Sophia opens a popout below the bar and keeps it on the
 output, so only the anchor's left edge and the gap below the bar are used. It
-is at most 1,024 pixels a side and 4 MiB, and its size is fixed while it is
-open: a popup that changes size is closed and opened again. A popup on a popup
+is at most 1,024 pixels a side and 4 MiB, and its size and place are
+fixed while it is open: a popup that changes either is closed and opened again.
+One without a size waits for it. A popup on a popup
 is hidden with a warning. When Sophia ends a popout (a press outside, a lock,
 the launcher or a refusal), the popup hides, its `closed` signal is sent and
 an active `HyprlandFocusGrab` that lists it sends `cleared`. Sophia uses up

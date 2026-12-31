@@ -27,8 +27,8 @@ class SophiaPopupWindow;
 // qualifies takes its place on the same connection.
 //
 // A popup anchored to that panel is shown as the bar's popout, one at a time:
-// the newest closes the one before it. Its size is fixed while it is open, so
-// one that changes size is closed and opened again.
+// the newest closes the one before it. Its size and place are fixed while it is
+// open, so one that changes either is closed and opened again.
 // shortcut: no other panels, no popup on a popup, one output, scale 1 assumed;
 // upgrade as each is needed.
 class SophiaConnection: public QObject {
@@ -39,6 +39,8 @@ public:
 	// Before any QML runs: keep the launch descriptors private and answer
 	// Session's request to stop.
 	static void prepare();
+	// Session started this process, so there is a bar to be.
+	static bool isLaunched();
 
 	// A panel appeared, went away or changed.
 	void offer(SophiaPanelWindow* panel);
@@ -67,6 +69,7 @@ private:
 	void quit(int code);
 	void turn();
 	void arrange();
+	[[nodiscard]] struct qs_sophia_popout place(SophiaPopupWindow* popup) const;
 	void onFrame(uint32_t surface, const QImage& image);
 	[[nodiscard]] QQuickWindow* window(uint32_t surface) const;
 	void collect(uint32_t surface);
@@ -94,7 +97,7 @@ private:
 	QPointer<SophiaPopupWindow> popup;
 	quint64 popupId = 0;
 	quint64 nextPopupId = 1;
-	QSize popupSize;
+	struct qs_sophia_popout popupPlace = {};
 	std::array<Surface, QS_SOPHIA_SURFACES> surfaces;
 	// The places of the frames sent.
 	QHash<quint64, QList<Place>> sent;

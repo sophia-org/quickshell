@@ -19,6 +19,9 @@ private slots:
 	void newestPopupWins();
 	void closedPopupHides();
 	void resizedPopupOpensAgain();
+	void movedPopupOpensAgain();
+	void emptyPopupWaitsForItsSize();
 	void goneOrMisplacedPopup();
 	void workspacesHaveTheirOwnTargets();
+	void otherPanelsAreNotDrawn();
 };

@@ -18,6 +18,8 @@ class WindowPainter: public QObject {
 public:
 	explicit WindowPainter(ProxyWindowBase* window);
 
+	// Off for a window that is shown nowhere: a picture costs memory.
+	void setEnabled(bool enabled);
 	void schedule();
 	// Hand on the whole picture again, even if it has not changed.
 	void resend();
@@ -32,6 +34,7 @@ private:
 	void render();
 
 	ProxyWindowBase* window;
+	bool enabled = true;
 	bool pending = false;
 	QImage lastFrame;
 };

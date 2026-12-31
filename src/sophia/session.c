@@ -337,13 +337,19 @@ static int allocated(const allocation* a) {
 	return 0;
 }
 
+/* Session said no. Wait before trying again, unless what it stopped was a popout
+ * that is on its way out: the bar goes on without it at once. */
+static void refused_picture(int of_popout) {
+	if (!of_popout || live()) retry_at = now_ms() + RETRY_MS;
+}
+
 static int frame_outcome(const struct sophia_sft_outcome* o) {
 	int i;
 	if (o->candidate.kind == PREPARED) return 0;
 	if (!frame[BAR]) return fail("an outcome for no frame");
 	if (o->candidate.kind != PRESENTED) {
 		fprintf(stderr, "quickshell-sophia: frame not shown reason %u\n", o->candidate.reason);
-		retry_at = now_ms() + RETRY_MS;
+		refused_picture(frame[POPOUT] != NULL);
 		frame[BAR] = frame[POPOUT] = NULL;
 		return 0;
 	}
@@ -385,7 +391,7 @@ static int event(const struct sophia_sf_record* e) {
 		fprintf(stderr, "quickshell-sophia: picture cancelled reason %u\n", v->reason);
 		p->use = FREE;
 		dirty[p >= pictures[POPOUT] ? POPOUT : BAR] = 1;
-		retry_at = now_ms() + RETRY_MS;
+		refused_picture(p >= pictures[POPOUT]);
 		return 0;
 	}
 	case SOPHIA_SF_RESOURCE_RELEASED:
@@ -411,7 +417,7 @@ static int event(const struct sophia_sf_record* e) {
 		if (e->value.frame.refused.request_kind != SOPHIA_SFT_COMMIT)
 			return fail("Session refused the frame stream");
 		fprintf(stderr, "quickshell-sophia: frame refused reason %u\n", e->value.frame.refused.reason);
-		retry_at = now_ms() + RETRY_MS;
+		refused_picture(frame[POPOUT] != NULL);
 		frame[BAR] = frame[POPOUT] = NULL;
 		return 0;
 	default: return 0;

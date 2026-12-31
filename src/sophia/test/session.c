@@ -41,7 +41,7 @@ static struct {
 	uint64_t generations[16];
 	int surfaces[16];
 	uint64_t screen[2], filling, last_offer;
-	int credit, open_stream, hold_frames;
+	int credit, open_stream, hold_frames, hold_pictures;
 	struct sophia_sft_commit frame;
 	unsigned frames, acks, stale, released;
 	uint8_t pixels[BYTES];
@@ -162,6 +162,7 @@ static int fake_offer(struct sophia_ss_panel* p, uint64_t id, uint64_t version) 
 	}
 	CHECK(fake.surfaces[id] == surface && fake.screen[surface] != id);
 	fake.generations[id] = version;
+	if (fake.hold_pictures) return 0;
 	v = &push(SOPHIA_SF_RESOURCE_STATUS)->value.resource_status;
 	v->resource_id = id;
 	v->resource_generation = version;
@@ -483,6 +484,13 @@ static void press_outside(void) {
 	still_works();
 }
 
+static void cancel_picture(const struct picture* p) {
+	struct sophia_sf_resource_status* v = &push(SOPHIA_SF_RESOURCE_STATUS)->value.resource_status;
+	v->resource_id = p->id;
+	v->resource_generation = p->generation;
+	v->status = 3;
+}
+
 static void taken_away(void) {
 	/* While shown, as by a lock. */
 	want(8);
@@ -513,11 +521,37 @@ static void taken_away(void) {
 	fake.popout = 0;
 	fake.hold_frames = 0;
 	decide(0);
-	CHECK(!deliver());
-	CHECK(retry_at > now_ms());
-	retry_at = 0;
+	/* The bar does not wait for it. */
 	settle(1);
 	CHECK(seen.closed == 10);
+	still_works();
+
+	/* While its picture is lent. */
+	fake.hold_pictures = 1;
+	want(20);
+	settle(1);
+	CHECK(find(POPOUT, LENT) != NULL && !fake.screen[1]);
+	result(0, fake.popout, INVALIDATED);
+	fake.popout = 0;
+	fake.hold_pictures = 0;
+	cancel_picture(find(POPOUT, LENT));
+	settle(1);
+	CHECK(seen.closed == 20);
+	still_works();
+
+	/* A popout that stays waits like the bar. */
+	fake.hold_pictures = 1;
+	want(21);
+	settle(1);
+	fake.hold_pictures = 0;
+	cancel_picture(find(POPOUT, LENT));
+	settle(1);
+	CHECK(retry_at > now_ms() && !fake.screen[1]);
+	retry_at = 0;
+	settle(1);
+	CHECK(fake.screen[1]);
+	want(0);
+	settle(1);
 	still_works();
 }
 

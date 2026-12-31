@@ -25,15 +25,21 @@ void WindowPainter::resend() {
 	this->schedule();
 }
 
+void WindowPainter::setEnabled(bool enabled) {
+	this->enabled = enabled;
+	if (enabled) this->resend();
+	else this->lastFrame = QImage();
+}
+
 void WindowPainter::schedule() {
-	if (this->pending) return;
+	if (this->pending || !this->enabled) return;
 	this->pending = true;
 	QTimer::singleShot(0, this, &WindowPainter::render);
 }
 
 void WindowPainter::render() {
 	this->pending = false;
-	if (!this->window->isVisibleDirect()) return;
+	if (!this->enabled || !this->window->isVisibleDirect()) return;
 
 	auto image = this->window->backingWindow()->grabWindow();
 	// Qt asks for a render more often than the picture changes.

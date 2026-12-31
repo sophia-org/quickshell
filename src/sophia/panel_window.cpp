@@ -1,8 +1,11 @@
 #include "panel_window.hpp"
+#include <utility>
 
+#include <qlogging.h>
 #include <qnamespace.h>
 #include <qobject.h>
 #include <qqmlengine.h>
+#include <qqmlinfo.h>
 #include <qquickwindow.h>
 #include <qscreen.h>
 #include <qsize.h>
@@ -23,6 +26,8 @@ SophiaPanelWindow::SophiaPanelWindow(QObject* parent): ProxyWindowBase(parent) {
 	QObject::connect(this, &SophiaPanelWindow::exclusionModeChanged, this, [this] { SophiaConnection::instance()->offer(this); });
 	QObject::connect(this, &SophiaPanelWindow::anchorsChanged, this, [this] { SophiaConnection::instance()->offer(this); });
 	// clang-format on
+	// Not drawn before it is chosen as the bar.
+	if (SophiaConnection::isLaunched()) this->painter.setEnabled(false);
 }
 
 ProxiedWindow* SophiaPanelWindow::createQQuickWindow() {
@@ -45,6 +50,14 @@ void SophiaPanelWindow::setOutputSize(QSize size) {
 void SophiaPanelWindow::setGrantedSize(QSize size) {
 	this->grantedSize = size;
 	this->updateDimensions();
+}
+
+void SophiaPanelWindow::setShown(bool shown) { this->painter.setEnabled(shown); }
+
+void SophiaPanelWindow::warnNotShown() {
+	if (std::exchange(this->warned, true)) return;
+	qmlWarning(this) << "Sophia shows a panel only if it is a strip that reserves the top edge. Use a "
+	                    "PopupWindow on the bar instead.";
 }
 
 void SophiaPanelWindow::resend() {

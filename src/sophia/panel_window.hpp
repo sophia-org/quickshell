@@ -37,6 +37,10 @@ public:
 	// The pixels Sophia granted this panel. They override its own size.
 	void setGrantedSize(QSize size);
 
+	// Whether Sophia shows this panel. Under Sophia it is drawn only then.
+	void setShown(bool shown);
+	// Say once that it is not the bar and is not shown.
+	void warnNotShown();
 	// Hand on the whole picture again, even if it has not changed.
 	void resend();
 
@@ -73,6 +77,7 @@ private:
 	WindowPainter painter {this};
 	QSize outputSize;
 	QSize grantedSize;
+	bool warned = false;
 
 	// clang-format off
 	Q_OBJECT_BINDABLE_PROPERTY(SophiaPanelWindow, Anchors, bAnchors, &SophiaPanelWindow::anchorsChanged);

@@ -467,6 +467,41 @@ void TestSophiaBar::resizedPopupOpensAgain() { // NOLINT
 	QVERIFY(popup->isVisible());
 }
 
+void TestSophiaBar::movedPopupOpensAgain() { // NOLINT
+	auto panel = topBar();
+	auto popup = popupAt(*panel, 100, "#ff0000");
+	popup->setVisible(true);
+	QTRY_COMPARE(popoutAt(15), QColor(255, 0, 0));
+	const auto id = session.open;
+
+	// As for another item of the bar, with the size unchanged.
+	popup->anchor()->setRect(Box(300, SIZE.height() + 6, 1, 1));
+	QTRY_VERIFY(session.open == id + 1 && popoutAt(15) == QColor(255, 0, 0));
+	QCOMPARE(session.wanted.x, 300);
+	QVERIFY(popup->isVisible());
+
+	// The same place in other words.
+	popup->anchor()->setRect(Box(300, SIZE.height() + 6, 9, 9));
+	settle();
+	QCOMPARE(session.open, id + 1);
+}
+
+void TestSophiaBar::emptyPopupWaitsForItsSize() { // NOLINT
+	auto panel = topBar();
+	auto popup = popupAt(*panel, 100, "#ff0000", QSize(200, 0));
+	auto closed = QSignalSpy(popup.get(), &ProxyWindowBase::closed);
+	popup->setVisible(true);
+	settle();
+	QCOMPARE(session.open, 0);
+	QCOMPARE(session.wanted.id, 0);
+	QVERIFY(popup->isVisible());
+
+	popup->setImplicitHeight(100);
+	QTRY_COMPARE(popoutAt(15), QColor(255, 0, 0));
+	QCOMPARE(session.popout.size(), QSize(200, 100));
+	QCOMPARE(closed.size(), 0);
+}
+
 void TestSophiaBar::goneOrMisplacedPopup() { // NOLINT
 	auto panel = topBar();
 	auto popup = popupAt(*panel, 100, "#ff0000");
@@ -543,6 +578,51 @@ void TestSophiaBar::workspacesHaveTheirOwnTargets() { // NOLINT
 	QCOMPARE(item->property("text").toString(), "");
 	QTRY_COMPARE(session.targets.size(), 1);
 	delete item;
+}
+
+void TestSophiaBar::otherPanelsAreNotDrawn() { // NOLINT
+	auto bar = topBar();
+	addButton(*bar, 10, "#ff0000");
+	QTRY_COMPARE(shownAt(15), QColor(255, 0, 0));
+
+	// A panel over the whole output, as Omarchy's shell makes for its menus.
+	auto panel = SophiaPanelWindow();
+	auto anchors = Anchors();
+	anchors.mLeft = anchors.mRight = anchors.mTop = anchors.mBottom = true;
+	panel.setAnchors(anchors);
+	panel.setExclusionMode(ExclusionMode::Ignore);
+	const auto frames = QSignalSpy(&panel, &SophiaPanelWindow::frame);
+	panel.reload(nullptr);
+
+	const auto warning = QRegularExpression("only if it is a strip");
+	QTest::ignoreMessage(QtWarningMsg, warning);
+	panel.setVisible(true);
+	settle();
+
+	// It says so once, however often it is shown.
+	QTest::failOnWarning(warning);
+	auto* button = addButton(panel, 10, "#00ff00");
+	panel.setVisible(false);
+	settle();
+	panel.setVisible(true);
+	button->setX(50);
+	settle();
+	QCOMPARE(frames.count(), 0);
+	QCOMPARE(shownAt(15), QColor(255, 0, 0));
+
+	// The one that becomes the bar is drawn, and the one before it no more.
+	const auto before = QSignalSpy(bar.get(), &SophiaPanelWindow::frame);
+	bar->setVisible(false);
+	anchors.mBottom = false;
+	panel.setAnchors(anchors);
+	panel.setExclusionMode(ExclusionMode::Auto);
+	QTRY_COMPARE(shownAt(55), QColor(0, 255, 0));
+	QVERIFY(frames.count() > 0);
+	bar->setVisible(true);
+	addButton(*bar, 300, "#0000ff");
+	settle();
+	QCOMPARE(before.count(), 0);
+	QCOMPARE(shownAt(55), QColor(0, 255, 0));
 }
 
 QTEST_MAIN(TestSophiaBar);

@@ -4,6 +4,7 @@
 #include <qquickwindow.h>
 #include <qsize.h>
 
+#include "../core/popupanchor.hpp"
 #include "../window/popupwindow.hpp"
 #include "../window/proxywindow.hpp"
 #include "connection.hpp"
@@ -18,6 +19,9 @@ SophiaPopupWindow::SophiaPopupWindow(QObject* parent): ProxyPopupWindow(parent) 
 	QObject::connect(this, &ProxyWindowBase::backerVisibilityChanged, this, offer);
 	QObject::connect(this, &ProxyWindowBase::implicitWidthChanged, this, offer);
 	QObject::connect(this, &ProxyWindowBase::implicitHeightChanged, this, offer);
+	QObject::connect(this->anchor(), &PopupAnchor::windowRectChanged, this, offer);
+	QObject::connect(this->anchor(), &PopupAnchor::edgesChanged, this, offer);
+	QObject::connect(this->anchor(), &PopupAnchor::gravityChanged, this, offer);
 	// clang-format on
 	QObject::connect(this, &QObject::destroyed, SophiaConnection::instance(), [] {
 		SophiaConnection::instance()->offer(static_cast<SophiaPopupWindow*>(nullptr));

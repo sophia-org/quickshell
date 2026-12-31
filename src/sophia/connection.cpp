@@ -78,9 +78,13 @@ void collectOrphans(QObject* parent) {
 
 } // namespace
 
-void SophiaConnection::prepare() {
+bool SophiaConnection::isLaunched() {
 	// Session's launcher supplies this. Without it there is nothing to sign in to.
-	if (!qEnvironmentVariableIsSet("SOPHIA_LAUNCH_AUTH_FD")) return;
+	return qEnvironmentVariableIsSet("SOPHIA_LAUNCH_AUTH_FD");
+}
+
+void SophiaConnection::prepare() {
+	if (!isLaunched()) return;
 	qs_sophia_private();
 	collectOrphans(instance());
 
@@ -116,7 +120,7 @@ void SophiaConnection::quit(int code) {
 }
 
 void SophiaConnection::offer(SophiaPanelWindow* panel) {
-	if (this->failed || !qEnvironmentVariableIsSet("SOPHIA_LAUNCH_AUTH_FD")) return;
+	if (this->failed || !isLaunched()) return;
 	if (!this->offered.contains(panel)) {
 		this->offered.append(panel);
 		QObject::connect(panel, &QObject::destroyed, this, [this] {
@@ -146,6 +150,9 @@ void SophiaConnection::choose() {
 	};
 
 	this->offered.removeIf([](const auto& panel) { return panel == nullptr; });
+	for (const auto& panel: this->offered) {
+		if (panel->isVisibleDirect() && !qualifies(panel)) panel->warnNotShown();
+	}
 	if (qualifies(this->bar)) return;
 
 	SophiaPanelWindow* next = nullptr;
@@ -158,6 +165,7 @@ void SophiaConnection::choose() {
 
 	if (this->bar != nullptr) {
 		QObject::disconnect(this->bar, &SophiaPanelWindow::frame, this, nullptr);
+		this->bar->setShown(false);
 	}
 	this->bar = next;
 
@@ -180,20 +188,49 @@ void SophiaConnection::choose() {
 	});
 	const auto grant = this->surfaces[QS_SOPHIA_BAR].grant;
 	if (grant.isValid()) next->setGrantedSize(grant);
-	next->resend();
+	next->setShown(true);
 	// A popup may have been shown before its bar was chosen.
 	this->offer(static_cast<SophiaPopupWindow*>(nullptr));
 	this->turn();
 }
 
 void SophiaConnection::offer(SophiaPopupWindow* popup) {
-	if (this->failed || !qEnvironmentVariableIsSet("SOPHIA_LAUNCH_AUTH_FD")) return;
+	if (this->failed || !isLaunched()) return;
 	if (popup != nullptr && !popup->isVisibleDirect()) this->popups.removeAll(popup);
 	else if (popup != nullptr && !this->popups.contains(popup)) this->popups.append(popup);
 	if (this->arranging) return;
 	// Later, when a popup that replaces another has been shown and laid out.
 	this->arranging = true;
 	QTimer::singleShot(0, this, &SophiaConnection::arrange);
+}
+
+// Where Wayland's rules would put it before keeping it on the output, which
+// Sophia does itself.
+struct qs_sophia_popout SophiaConnection::place(SophiaPopupWindow* popup) const {
+	const auto size = QSize(popup->implicitWidth(), popup->implicitHeight());
+	auto* anchor = popup->anchor();
+	anchor->updateAnchor();
+	const auto rect = anchor->windowRect();
+	const auto edges = anchor->edges();
+	const auto gravity = anchor->gravity();
+	auto x = edges.testFlag(Edges::Left)  ? rect.x()
+	       : edges.testFlag(Edges::Right) ? rect.x() + rect.width()
+	                                      : rect.x() + rect.width() / 2;
+	auto y = edges.testFlag(Edges::Top)    ? rect.y()
+	       : edges.testFlag(Edges::Bottom) ? rect.y() + rect.height()
+	                                       : rect.y() + rect.height() / 2;
+	if (gravity.testFlag(Edges::Left)) x -= size.width();
+	else if (!gravity.testFlag(Edges::Right)) x -= size.width() / 2;
+	if (gravity.testFlag(Edges::Top)) y -= size.height();
+	else if (!gravity.testFlag(Edges::Bottom)) y -= size.height() / 2;
+
+	return {
+	    .id = 0,
+	    .x = static_cast<uint32_t>(qMax(0, x)),
+	    .gap = static_cast<uint32_t>(qMax(0, y - this->bar->height())),
+	    .width = static_cast<uint32_t>(size.width()),
+	    .height = static_cast<uint32_t>(size.height()),
+	};
 }
 
 void SophiaConnection::arrange() {
@@ -210,13 +247,24 @@ void SophiaConnection::arrange() {
 		if (parent == nullptr || parent != this->bar.data()) {
 			qWarning() << "Sophia shows a popup on the bar only, not" << it->data();
 			(*it)->dismiss();
+		} else if ((*it)->implicitWidth() <= 0 || (*it)->implicitHeight() <= 0) {
+			// Its content is still to come, and its size with it.
+			continue;
 		} else if (next == nullptr) next = *it;
 		else (*it)->dismiss();
 	}
 
-	const auto size = next == nullptr ? QSize() : QSize(next->implicitWidth(), next->implicitHeight());
+	struct qs_sophia_popout wanted = {};
+	if (next != nullptr) wanted = this->place(next);
 	// One that is gone leaves its id behind.
-	if (next == nullptr ? this->popupId == 0 : next == this->popup && size == this->popupSize) return;
+	if (next == nullptr ? this->popupId == 0
+	                    : next == this->popup && wanted.x == this->popupPlace.x
+	                          && wanted.gap == this->popupPlace.gap
+	                          && wanted.width == this->popupPlace.width
+	                          && wanted.height == this->popupPlace.height)
+	{
+		return;
+	}
 
 	if (next != this->popup) {
 		if (this->popup != nullptr) {
@@ -229,7 +277,7 @@ void SophiaConnection::arrange() {
 		}
 	}
 	this->popup = next;
-	this->popupSize = size;
+	this->popupPlace = wanted;
 	this->surfaces[QS_SOPHIA_POPOUT] = {};
 
 	if (next == nullptr) {
@@ -239,33 +287,9 @@ void SophiaConnection::arrange() {
 		return;
 	}
 
-	// Where Wayland's rules would put it before keeping it on the output, which
-	// Sophia does itself.
-	auto* anchor = next->anchor();
-	anchor->updateAnchor();
-	const auto rect = anchor->windowRect();
-	const auto edges = anchor->edges();
-	const auto gravity = anchor->gravity();
-	auto x = edges.testFlag(Edges::Left)  ? rect.x()
-	       : edges.testFlag(Edges::Right) ? rect.x() + rect.width()
-	                                      : rect.x() + rect.width() / 2;
-	auto y = edges.testFlag(Edges::Top)    ? rect.y()
-	       : edges.testFlag(Edges::Bottom) ? rect.y() + rect.height()
-	                                       : rect.y() + rect.height() / 2;
-	if (gravity.testFlag(Edges::Left)) x -= size.width();
-	else if (!gravity.testFlag(Edges::Right)) x -= size.width() / 2;
-	if (gravity.testFlag(Edges::Top)) y -= size.height();
-	else if (!gravity.testFlag(Edges::Bottom)) y -= size.height() / 2;
-
 	this->popupId = this->nextPopupId++;
-	const struct qs_sophia_popout popout = {
-	    .id = this->popupId,
-	    .x = static_cast<uint32_t>(qMax(0, x)),
-	    .gap = static_cast<uint32_t>(qMax(0, y - this->bar->height())),
-	    .width = static_cast<uint32_t>(qMax(0, size.width())),
-	    .height = static_cast<uint32_t>(qMax(0, size.height())),
-	};
-	qs_sophia_popout(&popout);
+	wanted.id = this->popupId;
+	qs_sophia_popout(&wanted);
 	this->turn();
 }
 
