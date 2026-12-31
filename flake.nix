@@ -1,9 +1,13 @@
 {
   inputs = {
     nixpkgs.url = "nixpkgs/nixos-unstable";
+    sophia-desktop-sdk-c = {
+      url = "github:sophia-org/sophia-desktop-sdk-c/fe34192a5e93256d514d8807893a66d93dc0cd10";
+      flake = false;
+    };
   };
 
-  outputs = { self, nixpkgs }: let
+  outputs = { self, nixpkgs, sophia-desktop-sdk-c }: let
     overlayPkgs = p: p.appendOverlays [ self.overlays.default ];
 
     forEachSystem = fn:
@@ -18,6 +22,25 @@
     packages = forEachSystem (system: pkgs: rec {
       quickshell = pkgs.quickshell;
       default = quickshell;
+
+      # Sophia's C SDK, as its own makefile installs it.
+      sophia-desktop-sdk = pkgs.stdenv.mkDerivation {
+        pname = "sophia-desktop-sdk-c";
+        version = sophia-desktop-sdk-c.shortRev;
+        src = sophia-desktop-sdk-c;
+        makeFlags = [ "PREFIX=${placeholder "out"}" ];
+        enableParallelBuilding = true;
+      };
+
+      # Quickshell for a Sophia desktop: no Wayland and no X11.
+      sophia = quickshell.override {
+        withSophia = true;
+        sophiaDesktopSdk = sophia-desktop-sdk;
+        withWayland = false;
+        withX11 = false;
+        withHyprland = false;
+        withI3 = false;
+      };
     });
 
     devShells = forEachSystem (system: pkgs: rec {

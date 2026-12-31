@@ -17,7 +17,25 @@
     },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "sophia-desktop-sdk-c": "sophia-desktop-sdk-c"
+      }
+    },
+    "sophia-desktop-sdk-c": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798727814,
+        "narHash": "sha256-I3yflmaQD/A4RaUR9wjUULgHRntF3YJoj6n+tKlqffs=",
+        "owner": "sophia-org",
+        "repo": "sophia-desktop-sdk-c",
+        "rev": "fe34192a5e93256d514d8807893a66d93dc0cd10",
+        "type": "github"
+      },
+      "original": {
+        "owner": "sophia-org",
+        "repo": "sophia-desktop-sdk-c",
+        "rev": "fe34192a5e93256d514d8807893a66d93dc0cd10",
+        "type": "github"
       }
     }
   },

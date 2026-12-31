@@ -267,3 +267,6 @@ for a moment, which is enough for Session to fail its cleanup. Setting
 `QS_MAX_PROCESSES` bounds how many children of `Process` run together; the
 rest wait their turn. With a bound of two, the guest's bar peaked at 14 tasks
 on 4 and on 16 processors (runs 111358 onward).
+
+Nix. `nix build .#sophia` builds this variant with no Wayland, X11, Hyprland
+or I3, against the C SDK revision that the flake names.

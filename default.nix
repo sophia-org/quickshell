@@ -51,6 +51,9 @@
   withI3 ? true,
   withPolkit ? true,
   withNetworkManager ? true,
+  # Sophia: the installed C SDK, see SOPHIA.md.
+  withSophia ? false,
+  sophiaDesktopSdk ? null,
 }: let
   withCrashHandler = withCrashReporter && cpptrace != null && lib.strings.compareVersions cpptrace.version "0.7.2" >= 0;
 
@@ -91,6 +94,7 @@
     ++ lib.optionals withWayland [ wayland wayland-protocols ]
     ++ lib.optionals (withWayland && libgbm != null) [ libgbm vulkan-headers ]
     ++ lib.optional withX11 libxcb
+    ++ lib.optional withSophia sophiaDesktopSdk
     ++ lib.optional withPam pam
     ++ lib.optional withPipewire pipewire
     ++ lib.optionals withPolkit [ polkit glib ];
@@ -112,6 +116,8 @@
       (lib.cmakeBool "SERVICE_POLKIT" withPolkit)
       (lib.cmakeBool "HYPRLAND" withHyprland)
       (lib.cmakeBool "I3" withI3)
+      (lib.cmakeBool "X11" withX11)
+      (lib.cmakeBool "SOPHIA" withSophia)
     ];
 
     # How to get debuginfo in gdb from a release build:
