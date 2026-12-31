@@ -14,20 +14,23 @@ namespace qs::sophia {
 
 namespace {
 
-void collect(QQuickItem* item, const QRect& windowRect, qsizetype max, QList<Target>& out) {
+void collect(QQuickItem* item, QRect clip, QList<Target>& out) {
 	if (!item->isVisible() || !item->isEnabled()) return;
 
 	// MouseArea has an `enabled` of its own that does not disable the item.
 	auto enabled = item->property("enabled").toBool();
 
-	if (enabled && item->acceptedMouseButtons() != Qt::NoButton && out.size() < max) {
-		auto bounds = item->mapRectToScene(item->boundingRect()).toAlignedRect() & windowRect;
+	if (enabled && item->acceptedMouseButtons() != Qt::NoButton) {
+		auto bounds = item->mapRectToScene(item->boundingRect()).toAlignedRect() & clip;
 		if (!bounds.isEmpty()) out.append({.item = item, .bounds = bounds});
 	}
 
+	if (item->clip()) clip &= item->mapRectToScene(item->clipRect()).toAlignedRect();
+	if (clip.isEmpty()) return;
+
 	auto children = item->childItems();
 	std::ranges::stable_sort(children, {}, &QQuickItem::z);
-	for (auto* child: children) collect(child, windowRect, max, out);
+	for (auto* child: children) collect(child, clip, out);
 }
 
 void sendButton(QQuickWindow* window, QEvent::Type type, QPointF pos, Qt::MouseButtons held) {
@@ -38,9 +41,9 @@ void sendButton(QQuickWindow* window, QEvent::Type type, QPointF pos, Qt::MouseB
 
 } // namespace
 
-QList<Target> collectTargets(QQuickWindow* window, qsizetype max) {
+QList<Target> collectTargets(QQuickWindow* window) {
 	auto out = QList<Target>();
-	collect(window->contentItem(), QRect(QPoint(0, 0), window->size()), max, out);
+	collect(window->contentItem(), QRect(QPoint(0, 0), window->size()), out);
 	return out;
 }
 

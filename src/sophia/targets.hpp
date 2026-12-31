@@ -11,15 +11,13 @@ namespace qs::sophia {
 // and never where, so each target is a whole item.
 struct Target {
 	QQuickItem* item = nullptr;
-	// In window coordinates, clipped to the window.
+	// In window coordinates, clipped to the window and to clipping ancestors.
 	QRect bounds;
 };
 
 // Visible, enabled items that accept a mouse button, in drawing order: a later
-// entry is drawn above an earlier one. Stops at `max`.
-// shortcut: ignores clipping by ancestors and items covered by others;
-// upgrade when a real shell shows a wrong target.
-[[nodiscard]] QList<Target> collectTargets(QQuickWindow* window, qsizetype max);
+// entry is drawn above an earlier one. Entries may cover each other.
+[[nodiscard]] QList<Target> collectTargets(QQuickWindow* window);
 
 // Deliver a left click at the centre of the item, as an activation.
 void activate(QQuickWindow* window, QQuickItem* item);

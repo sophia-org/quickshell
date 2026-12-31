@@ -8,7 +8,7 @@
 #include <qimage.h>
 #include <qlogging.h>
 #include <qobject.h>
-#include <qpoint.h>
+#include <qquickitem.h>
 #include <qquickwindow.h>
 #include <qrect.h>
 #include <qregion.h>
@@ -37,17 +37,104 @@ SophiaConnection::SophiaConnection() {
 	QObject::connect(&this->timer, &QTimer::timeout, this, &SophiaConnection::turn);
 }
 
-void SophiaConnection::offer(SophiaPanelWindow* panel) {
-	if (this->bar != nullptr || this->failed) return;
+void SophiaConnection::prepare() {
 	// Session's launcher supplies this. Without it there is nothing to sign in to.
 	if (!qEnvironmentVariableIsSet("SOPHIA_LAUNCH_AUTH_FD")) return;
-	if (!panel->isVisibleDirect() || panel->exclusionMode() == ExclusionMode::Ignore) return;
-	// A bar is a strip along one edge: anchored to it and to both of its ends,
-	// and not to the edge opposite. A panel over the whole output is not one.
-	auto anchors = panel->anchors();
-	auto edges = anchors.mLeft + anchors.mRight + anchors.mTop + anchors.mBottom;
-	if (edges != 3) return;
+	qs_sophia_private();
 
+	// Session asks a component to stop with SIGTERM and expects a clean exit.
+	static int stopPipe[2] = {-1, -1}; // NOLINT
+	if (stopPipe[0] != -1 || pipe2(stopPipe, O_CLOEXEC | O_NONBLOCK) != 0) return;
+	struct sigaction action = {};
+	action.sa_handler = [](int) {
+		const char byte = 0;
+		qs_sophia_interrupt();
+		(void) write(stopPipe[1], &byte, 1);
+	};
+	sigaction(SIGTERM, &action, nullptr);
+	auto* self = instance();
+	auto* stopping = new QSocketNotifier(stopPipe[0], QSocketNotifier::Read, self);
+	QObject::connect(stopping, &QSocketNotifier::activated, self, [self, stopping] {
+		stopping->setEnabled(false);
+		self->quit(0);
+	});
+}
+
+void SophiaConnection::quit(int code) {
+	this->failed = true;
+	this->timer.stop();
+	if (this->readable != nullptr) this->readable->setEnabled(false);
+	if (this->writable != nullptr) this->writable->setEnabled(false);
+	qs_sophia_stop();
+	// Quickshell's own way out, as for its kill command.
+	auto* generation = EngineGeneration::currentGeneration();
+	if (code == 0 && generation != nullptr) generation->quit();
+	else QCoreApplication::exit(code);
+}
+
+void SophiaConnection::offer(SophiaPanelWindow* panel) {
+	if (this->failed || !qEnvironmentVariableIsSet("SOPHIA_LAUNCH_AUTH_FD")) return;
+	if (!this->offered.contains(panel)) {
+		this->offered.append(panel);
+		QObject::connect(panel, &QObject::destroyed, this, [this] { this->offer(nullptr); });
+	}
+	if (this->choosing) return;
+	// Later, because the first offer comes before the event loop runs, when
+	// exit() has no effect, and because a reload swaps panels in one go.
+	this->choosing = true;
+	QTimer::singleShot(0, this, &SophiaConnection::choose);
+}
+
+void SophiaConnection::choose() {
+	this->choosing = false;
+	if (this->failed) return;
+
+	auto qualifies = [](SophiaPanelWindow* panel) {
+		if (panel == nullptr || panel->backingWindow() == nullptr || !panel->isVisibleDirect()) {
+			return false;
+		}
+		// The bar is a strip along the top: anchored there and to both sides. A
+		// panel over the whole output is not one.
+		auto anchors = panel->anchors();
+		return panel->exclusionMode() != ExclusionMode::Ignore && anchors.mTop && anchors.mLeft
+		    && anchors.mRight && !anchors.mBottom;
+	};
+
+	this->offered.removeIf([](const auto& panel) { return panel == nullptr; });
+	if (qualifies(this->bar)) return;
+
+	SophiaPanelWindow* next = nullptr;
+	for (const auto& panel: this->offered) {
+		if (qualifies(panel)) {
+			next = panel;
+			break;
+		}
+	}
+
+	if (this->bar != nullptr) {
+		QObject::disconnect(this->bar, &SophiaPanelWindow::frame, this, nullptr);
+	}
+	this->bar = next;
+
+	if (next == nullptr) {
+		// The bar is hidden or gone: show nothing in its place, with no targets.
+		if (!this->hasBar) return;
+		this->hasBar = false;
+		this->picture = QImage();
+		qs_sophia_dirty();
+		this->turn();
+		return;
+	}
+
+	this->hasBar = true;
+	if (this->readable == nullptr && !this->start()) return;
+	QObject::connect(next, &SophiaPanelWindow::frame, this, &SophiaConnection::onFrame);
+	if (this->grant.isValid()) next->setGrantedSize(this->grant);
+	next->resend();
+	this->turn();
+}
+
+bool SophiaConnection::start() {
 	const qs_sophia_host host = {
 	    .self = this,
 	    .granted = &SophiaConnection::granted,
@@ -58,56 +145,25 @@ void SophiaConnection::offer(SophiaPanelWindow* panel) {
 
 	auto fd = qs_sophia_start(&host);
 	if (fd < 0) {
-		this->failed = true;
 		qCritical() << "Could not sign in to Sophia as the bar.";
-		QCoreApplication::exit(1);
-		return;
+		this->quit(1);
+		return false;
 	}
-
-	this->bar = panel;
-
-	// Session asks a component to stop with SIGTERM and expects a clean exit.
-	static int stopPipe[2] = {-1, -1}; // NOLINT
-	if (pipe2(stopPipe, O_CLOEXEC | O_NONBLOCK) == 0) {
-		struct sigaction action = {};
-		action.sa_handler = [](int) {
-			const char byte = 0;
-			(void) write(stopPipe[1], &byte, 1);
-		};
-		sigaction(SIGTERM, &action, nullptr);
-		auto* stopping = new QSocketNotifier(stopPipe[0], QSocketNotifier::Read, this);
-		QObject::connect(stopping, &QSocketNotifier::activated, this, [this, stopping] {
-			stopping->setEnabled(false);
-			this->failed = true;
-			this->readable->setEnabled(false);
-			this->writable->setEnabled(false);
-			qs_sophia_stop();
-			// Quickshell's own way out, as for its kill command.
-			auto* generation = EngineGeneration::currentGeneration();
-			if (generation != nullptr) generation->quit();
-			else QCoreApplication::exit(0);
-		});
-	}
-	QObject::connect(panel, &SophiaPanelWindow::frame, this, &SophiaConnection::onFrame);
 
 	this->readable = new QSocketNotifier(fd, QSocketNotifier::Read, this);
 	this->writable = new QSocketNotifier(fd, QSocketNotifier::Write, this);
 	QObject::connect(this->readable, &QSocketNotifier::activated, this, &SophiaConnection::turn);
 	QObject::connect(this->writable, &QSocketNotifier::activated, this, &SophiaConnection::turn);
-	this->turn();
+	return true;
 }
 
 void SophiaConnection::turn() {
 	if (this->failed) return;
 
 	if (qs_sophia_turn() != 0) {
-		this->failed = true;
-		this->readable->setEnabled(false);
-		this->writable->setEnabled(false);
-		qs_sophia_stop();
 		// Session restarts a component that exits.
 		qCritical() << "The Sophia session ended.";
-		QCoreApplication::exit(1);
+		this->quit(1);
 		return;
 	}
 
@@ -116,6 +172,8 @@ void SophiaConnection::turn() {
 }
 
 void SophiaConnection::onFrame(const QImage& image) {
+	// Before the grant, or before the panel took its size, there is another to come.
+	if (image.size() != this->grant) return;
 	this->picture = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
 	qs_sophia_dirty();
 	this->turn();
@@ -123,8 +181,10 @@ void SophiaConnection::onFrame(const QImage& image) {
 
 void SophiaConnection::granted(void* self, uint32_t width, uint32_t height) {
 	auto* that = static_cast<SophiaConnection*>(self);
+	that->grant = QSize(static_cast<int>(width), static_cast<int>(height));
 	if (that->bar == nullptr) return;
-	that->bar->setGrantedSize(QSize(static_cast<int>(width), static_cast<int>(height)));
+	that->bar->setGrantedSize(that->grant);
+	that->bar->resend();
 }
 
 void SophiaConnection::paint(void* self, uint8_t* pixels, uint32_t width, uint32_t height) {
@@ -136,6 +196,7 @@ void SophiaConnection::paint(void* self, uint8_t* pixels, uint32_t width, uint32
 	// is what Sophia takes. A picture of another size is cut or padded: the
 	// panel draws again at the granted size.
 	std::memset(pixels, 0, row * height);
+	that->painted.clear();
 	if (picture.isNull()) return;
 
 	const auto rows = qMin(static_cast<int>(height), picture.height());
@@ -143,47 +204,80 @@ void SophiaConnection::paint(void* self, uint8_t* pixels, uint32_t width, uint32
 	for (auto y = 0; y < rows; y++) {
 		std::memcpy(pixels + row * static_cast<size_t>(y), picture.constScanLine(y), bytes);
 	}
-}
 
-uint32_t
-SophiaConnection::targets(void* self, uint64_t generation, qs_sophia_target* out, uint32_t max) {
-	auto* that = static_cast<SophiaConnection*>(self);
-	if (that->bar == nullptr || that->bar->backingWindow() == nullptr) return 0;
-
-	// Only the newest two can still be on screen or on their way.
-	that->sent.removeIf([generation](auto entry) { return entry.key() + 2 <= generation; });
-
-	auto found = collectTargets(that->bar->backingWindow(), max);
-	auto& places = that->sent[generation];
-	auto count = 0U;
+	if (that->bar == nullptr || that->bar->backingWindow() == nullptr) return;
 
 	// Sophia refuses a picture whose targets overlap, and Qt's items nest. The
 	// item drawn on top keeps its whole rectangle; one beneath keeps what is
 	// left of its own, as separate rectangles.
+	const auto found = collectTargets(that->bar->backingWindow());
 	QRegion covered;
-	for (auto it = found.crbegin(); it != found.crend() && count < max; ++it) {
+	for (auto it = found.crbegin(); it != found.crend(); ++it) {
 		const auto visible = QRegion(it->bounds) - covered;
 		covered += it->bounds;
-		for (const auto& part: visible) {
-			if (count == max) break;
-			out[count++] = {
-			    .x = part.x(),
-			    .y = part.y(),
-			    .width = static_cast<uint32_t>(part.width()),
-			    .height = static_cast<uint32_t>(part.height()),
-			};
-			places.append(QRectF(part).center());
+		auto part = 0;
+		for (const auto& rect: visible) {
+			that->painted.append({
+			    .target = {
+			        .id = that->idFor(it->item, part++),
+			        .x = rect.x(),
+			        .y = rect.y(),
+			        .width = static_cast<uint32_t>(rect.width()),
+			        .height = static_cast<uint32_t>(rect.height()),
+			    },
+			    .item = it->item,
+			});
 		}
 	}
-	return count;
 }
 
-void SophiaConnection::click(void* self, uint64_t generation, uint32_t index) {
+quint64 SophiaConnection::idFor(QQuickItem* item, qsizetype part) {
+	if (!this->ids.contains(item)) {
+		QObject::connect(item, &QObject::destroyed, this, [this](QObject* gone) {
+			this->ids.remove(gone);
+		});
+	}
+	auto& parts = this->ids[item];
+	while (parts.size() <= part) parts.append(this->nextId++);
+	return parts.at(part);
+}
+
+uint32_t SophiaConnection::targets(
+    void* self,
+    uint64_t generation,
+    uint64_t shown,
+    qs_sophia_target* out,
+    uint32_t max
+) {
 	auto* that = static_cast<SophiaConnection*>(self);
-	auto places = that->sent.value(generation);
-	if (that->bar == nullptr || index >= places.size()) return;
-	// Sophia says which rectangle and never where in it, so its centre.
-	activateAt(that->bar->backingWindow(), places.at(index));
+	// One picture is on its way at a time, so only the shown one still counts.
+	that->sent.removeIf([shown](auto entry) { return entry.key() != shown; });
+	auto places = that->painted.first(qMin(that->painted.size(), static_cast<qsizetype>(max)));
+	for (qsizetype i = 0; i < places.size(); i++) out[i] = places.at(i).target;
+	that->sent.insert(generation, places);
+	return static_cast<uint32_t>(places.size());
+}
+
+void SophiaConnection::click(void* self, uint64_t generation, uint64_t id) {
+	auto* that = static_cast<SophiaConnection*>(self);
+	if (that->bar == nullptr || that->bar->backingWindow() == nullptr) return;
+	auto* window = that->bar->backingWindow();
+
+	for (const auto& place: that->sent.value(generation)) {
+		if (place.target.id != id) continue;
+		// Sophia says which rectangle and never where in it, so its centre.
+		const auto& t = place.target;
+		const auto rect = QRect(t.x, t.y, static_cast<int>(t.width), static_cast<int>(t.height));
+		// The scene may have moved on since that picture. Only the item that was
+		// clicked may get the click.
+		const auto now = collectTargets(window);
+		for (auto it = now.crbegin(); it != now.crend(); ++it) {
+			if (!it->bounds.contains(rect.center())) continue;
+			if (it->item == place.item) activateAt(window, QRectF(rect).center());
+			return;
+		}
+		return;
+	}
 }
 
 } // namespace qs::sophia

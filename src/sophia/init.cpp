@@ -5,6 +5,7 @@
 #include <qtenvironmentvariables.h>
 
 #include "../core/plugin.hpp"
+#include "connection.hpp"
 #include "panel_window.hpp"
 
 namespace {
@@ -17,7 +18,10 @@ class SophiaPlugin: public QsEnginePlugin {
 
 	// Sophia starts a component with a small task limit, and Qt's pool would
 	// otherwise grow with the number of processors.
-	void init() override { QThreadPool::globalInstance()->setMaxThreadCount(2); }
+	void init() override {
+		QThreadPool::globalInstance()->setMaxThreadCount(2);
+		qs::sophia::SophiaConnection::prepare();
+	}
 
 	void registerTypes() override {
 		qmlRegisterType<qs::sophia::SophiaPanelInterface>(

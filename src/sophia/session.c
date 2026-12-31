@@ -4,6 +4,7 @@
 #include "session.h"
 #include <errno.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,7 +43,9 @@ static allocation site;
 static struct sophia_sf_allocation_request asked;
 static uint64_t retry_at, asked_until, next_transaction = 2, next_picture = 1;
 static uint64_t generation = 1, shown_generation, shown_epoch;
+static uint64_t frame_ids[MAX_TARGETS], shown_ids[MAX_TARGETS];
 static uint32_t shown_targets;
+static volatile sig_atomic_t interrupted;
 static struct picture* frame;
 static uint32_t frame_targets;
 static unsigned presented;
@@ -52,7 +55,7 @@ static struct {
 	uint64_t generation, qid;
 	int due;
 } objects[SOPHIA_SF_FOCUSED_LABELS + 1];
-static int fetching, thickness, bound, dirty = 1, running;
+static int fetching, thickness, bound, dirty, running;
 static uint64_t stream;
 static void* source;
 
@@ -96,6 +99,7 @@ static int login(uint32_t* root) {
 	state = sophia_desktop_connection_begin(&connection, endpoint.path);
 	while (state == SOPHIA_DESKTOP_CONNECTING || state == SOPHIA_DESKTOP_CONNECT_RETRY) {
 		struct pollfd fd = {connection.fd, 0, 0};
+		if (interrupted) return fail("stopped during sign-in");
 		if (now_ms() >= until) return fail("Session did not accept the connection");
 		fd.events = sophia_desktop_connection_events(&connection);
 		(void) poll(&fd, 1, SOPHIA_DESKTOP_CONNECT_RETRY_MS);
@@ -113,6 +117,7 @@ static int login(uint32_t* root) {
 		return fail("sign-in did not start");
 	while (!sophia_la_ready(&auth)) {
 		struct pollfd fds[2] = {{role.fd, POLLIN, 0}, {relay.fd, POLLIN, 0}};
+		if (interrupted) return fail("stopped during sign-in");
 		if (now_ms() >= until + REPLY_MS) return fail("sign-in did not finish");
 		if (sophia_9p_wants_write(&role)) fds[0].events |= POLLOUT;
 		if (sophia_9p_wants_write(&relay)) fds[1].events |= POLLOUT;
@@ -160,6 +165,13 @@ static struct picture* named(uint64_t id, uint64_t version) {
 	return NULL;
 }
 
+static int is_shown(uint64_t id) {
+	uint32_t i;
+	for (i = 0; i < shown_targets; i++)
+		if (shown_ids[i] == id) return 1;
+	return 0;
+}
+
 static int click(const struct sophia_sf_action* a) {
 	static uint64_t last_click;
 	struct sophia_sf_record r = {0};
@@ -168,7 +180,7 @@ static int click(const struct sophia_sf_action* a) {
 	                  && a->allocation_generation == site.allocation_generation && shown_generation
 	                  && a->candidate_generation == shown_generation
 	                  && a->presentation_epoch == shown_epoch && a->interaction_generation == 1
-	                  && a->target_id >= 1 && a->target_id <= shown_targets
+	                  && is_shown(a->target_id)
 	                  && a->target_generation == 1 && a->action_id == 1 && a->kind == 1 && !a->reason
 	                  && a->event_id > last_click;
 	int status;
@@ -198,7 +210,7 @@ static int click(const struct sophia_sf_action* a) {
 	    (unsigned long long) a->target_id,
 	    accepted ? "accepted" : "stale"
 	);
-	if (accepted) host.click(host.self, shown_generation, (uint32_t) a->target_id - 1);
+	if (accepted) host.click(host.self, shown_generation, a->target_id);
 	return 0;
 }
 
@@ -232,6 +244,7 @@ static int frame_outcome(const struct sophia_sft_outcome* o) {
 	shown_generation = o->candidate.candidate_generation;
 	shown_epoch = o->candidate.presentation_epoch;
 	shown_targets = frame_targets;
+	memcpy(shown_ids, frame_ids, sizeof shown_ids);
 	if (!presented++)
 		fprintf(stderr, "quickshell-sophia: presented bar with %u targets\n", frame_targets);
 	frame = NULL;
@@ -343,7 +356,7 @@ static int commit(struct picture* bar) {
 	struct sophia_sft_commit v = {0};
 	struct sophia_sf_candidate* c = &v.candidate;
 	uint64_t ticket;
-	uint32_t count;
+	uint32_t count, most = sophia_ss_limits(&session)->max_candidate_targets;
 	int i, status;
 	if (now_ms() < retry_at) return 0;
 	if (sophia_ss_frame_drained(&panel.stream)) {
@@ -353,8 +366,9 @@ static int commit(struct picture* bar) {
 		return status;
 	}
 	if (!sophia_ss_panel_has_credit(&panel)) return 0;
-	count = host.targets(host.self, generation, found, MAX_TARGETS);
-	if (count > MAX_TARGETS) count = MAX_TARGETS;
+	if (most > MAX_TARGETS) most = MAX_TARGETS;
+	count = host.targets(host.self, generation, shown_generation, found, most);
+	if (count > most) count = most;
 	c->grant_connection_epoch = site.grant_connection_epoch;
 	c->grant_content_epoch = site.grant_content_epoch;
 	c->candidate_generation = generation;
@@ -384,7 +398,7 @@ static int commit(struct picture* bar) {
 	for (i = 0; i < (int) count; i++)
 		c->targets[i] = (struct sophia_sf_content_target) {0,
 		                                                   1,
-		                                                   (uint64_t) i + 1,
+		                                                   found[i].id,
 		                                                   1,
 		                                                   1,
 		                                                   found[i].x,
@@ -406,6 +420,7 @@ static int commit(struct picture* bar) {
 	generation++;
 	frame = bar;
 	frame_targets = count;
+	for (i = 0; i < (int) count; i++) frame_ids[i] = found[i].id;
 	return 0;
 }
 
@@ -458,6 +473,15 @@ static int advance(void) {
 	}
 	return 0;
 }
+
+void qs_sophia_private(void) {
+	const long channel = number("SOPHIA_LAUNCH_AUTH_FD", 3);
+	const long pixels = number("SOPHIA_PIXEL_SOURCE_FD", 3);
+	if (channel >= 0) (void) fcntl((int) channel, F_SETFD, FD_CLOEXEC);
+	if (pixels >= 0) (void) fcntl((int) pixels, F_SETFD, FD_CLOEXEC);
+}
+
+void qs_sophia_interrupt(void) { interrupted = 1; }
 
 int qs_sophia_start(const struct qs_sophia_host* h) {
 	const size_t bytes = sophia_ss_storage_bytes(MSIZE, QUEUE);

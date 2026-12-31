@@ -270,3 +270,14 @@ on 4 and on 16 processors (runs 111358 onward).
 
 Nix. `nix build .#sophia` builds this variant with no Wayland, X11, Hyprland
 or I3, against the C SDK revision that the flake names.
+
+Bar and connection. Each target keeps its id for as long as its item lives. A
+click is delivered only when the clicked item is still on top at that place.
+When the bar's panel goes away, as on a reload, another panel that qualifies
+takes over on the same connection; with none, the bar's space is drawn empty.
+Changing only whether an item is enabled, with no change to the picture, sends
+no new targets, but the check at delivery still applies.
+
+`QS_MAX_PROCESSES` bounds starts within two seconds, not the number of
+children: a child that stays gives its place back. Detached processes are not
+counted. A shell's long-lived children therefore count against the 24 tasks.

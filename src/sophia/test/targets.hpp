@@ -8,6 +8,6 @@ class TestSophiaTargets: public QObject {
 
 private slots:
 	void collectsClickableItems();
-	void stopsAtMax();
+	void respectsClipping();
 	void activationClicks();
 };

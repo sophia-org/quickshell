@@ -34,6 +34,9 @@ public:
 	// The pixels Sophia granted this panel. They override its own size.
 	void setGrantedSize(QSize size);
 
+	// Hand on the whole picture again, even if it has not changed.
+	void resend();
+
 	// The edge the panel sits on, from its anchors. Top when they do not say.
 	[[nodiscard]] Qt::Edge edge() const;
 

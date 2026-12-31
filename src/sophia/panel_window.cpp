@@ -53,6 +53,11 @@ void SophiaPanelWindow::setGrantedSize(QSize size) {
 	this->updateDimensions();
 }
 
+void SophiaPanelWindow::resend() {
+	this->lastFrame = QImage();
+	this->scheduleRender();
+}
+
 Qt::Edge SophiaPanelWindow::edge() const {
 	auto anchors = this->bAnchors.value();
 	if (anchors.mBottom && !anchors.mTop) return Qt::BottomEdge;

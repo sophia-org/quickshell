@@ -11,6 +11,8 @@ extern "C" {
 #endif
 
 struct qs_sophia_target {
+	/* Not zero. The same item keeps its id, and an id is never used again. */
+	uint64_t id;
 	int32_t x, y;
 	uint32_t width, height;
 };
@@ -22,13 +24,19 @@ struct qs_sophia_host {
 	void (*granted)(void* self, uint32_t width, uint32_t height);
 	/* Fill width * height premultiplied BGRA pixels. */
 	void (*paint)(void* self, uint8_t* pixels, uint32_t width, uint32_t height);
-	/* The clickable items of the picture just painted, at most max. The
-	 * host must remember them under this generation. */
-	uint32_t (*targets)(void* self, uint64_t generation, struct qs_sophia_target* out, uint32_t max);
-	/* Item index of that generation was clicked. */
-	void (*click)(void* self, uint64_t generation, uint32_t index);
+	/* The clickable items of the picture last painted, at most max. The host
+	 * must remember them under this generation, and those of the shown one.
+	 * It can forget every other. */
+	uint32_t (*targets)(void* self, uint64_t generation, uint64_t shown, struct qs_sophia_target* out, uint32_t max);
+	/* The target with this id was clicked in the picture of that generation. */
+	void (*click)(void* self, uint64_t generation, uint64_t id);
 };
 
+/* Keep the launcher's descriptors out of child processes. Call it before any
+ * child can start. */
+void qs_sophia_private(void);
+/* Give up a sign-in that is still going on. Safe in a signal handler. */
+void qs_sophia_interrupt(void);
 /* Sign in with the descriptors that Session's launcher supplied. Blocks for
  * at most a few seconds. Returns the descriptor to watch, or -1. */
 int qs_sophia_start(const struct qs_sophia_host* host);

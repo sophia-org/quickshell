@@ -52,7 +52,7 @@ void TestSophiaTargets::collectsClickableItems() { // NOLINT
 	auto panel = Panel();
 	QVERIFY(panel.root != nullptr);
 
-	auto targets = qs::sophia::collectTargets(&panel.window, 64);
+	auto targets = qs::sophia::collectTargets(&panel.window);
 	QCOMPARE(targets.size(), 3);
 	QCOMPARE(targets[0].item->objectName(), "a");
 	QCOMPARE(targets[0].bounds, QRect(20, 0, 40, 30));
@@ -62,17 +62,23 @@ void TestSophiaTargets::collectsClickableItems() { // NOLINT
 	QCOMPARE(targets[2].bounds, QRect(145, 2, 10, 10));
 }
 
-void TestSophiaTargets::stopsAtMax() { // NOLINT
+void TestSophiaTargets::respectsClipping() { // NOLINT
 	auto panel = Panel();
 	QVERIFY(panel.root != nullptr);
-	QCOMPARE(qs::sophia::collectTargets(&panel.window, 2).size(), 2);
+	// Everything beyond x = 50 is cut off by the root.
+	panel.root->setWidth(50);
+	panel.root->setClip(true);
+
+	auto targets = qs::sophia::collectTargets(&panel.window);
+	QCOMPARE(targets.size(), 1);
+	QCOMPARE(targets[0].bounds, QRect(20, 0, 30, 30));
 }
 
 void TestSophiaTargets::activationClicks() { // NOLINT
 	auto panel = Panel();
 	QVERIFY(panel.root != nullptr);
 
-	auto targets = qs::sophia::collectTargets(&panel.window, 64);
+	auto targets = qs::sophia::collectTargets(&panel.window);
 	QCOMPARE(targets.size(), 3);
 	qs::sophia::activate(&panel.window, targets[0].item);
 	QCOMPARE(panel.root->property("clicks").toInt(), 1);
