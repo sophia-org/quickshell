@@ -184,8 +184,9 @@ With `-DSOPHIA_TEST_SDK=<source of the SDK in use>`,
 Session on a socket: opening, typing, Enter, a click, closing, opening again, a
 new list while open, refused space, a cancelled loan, a refused picture, a lock
 during a loan and typing faster than pictures. `launcher_window.cpp` runs the Qt
-side. It has run in Session guests with the
-SDK's earlier private profile, and not yet with this public one or on a real screen.
+side. The launcher has run in Session
+guests, with typing, the mouse, a lock and many openings. It has not run on a
+real screen yet.
 
 ## Results retained on 2026-12-31
 
