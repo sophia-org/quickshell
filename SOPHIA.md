@@ -137,6 +137,17 @@ instead. The flake lock was not changed.
 
 ## Results retained on 2026-12-31
 
+**A panel window without a connection.** With `SOPHIA_SHELL_9P_SOCKET` set,
+the module registers `PanelWindow`. Such a panel is never shown natively. It
+spans its output along an axis anchored at both ends, draws when its scene
+changes and emits each picture that differs from the last. The built
+`quickshell` loaded a configuration with one `PanelWindow` under the
+offscreen platform in that mode, and refused the same file with "No
+PanelWindow backend loaded" without the variable. Its log says that the
+render loop has no animation driver, so asynchronous incubation is not yet
+driven and needs a look before a real shell is loaded. The panel's edge,
+exclusive zone and margins are stored and not yet sent anywhere.
+
 **Targets and clicks without a connection.** `src/sophia/` (CMake option
 `-DSOPHIA=ON`, off by default) collects a window's clickable items with
 their bounds and turns an activation into a left click at an item's centre.
