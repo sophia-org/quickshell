@@ -15,4 +15,9 @@ private slots:
 	void idsLastAsLongAsItems();
 	void cancelledFramesKeepShownTargets();
 	void staleClickIsDropped();
+	void popupIsThePopout();
+	void newestPopupWins();
+	void closedPopupHides();
+	void resizedPopupOpensAgain();
+	void goneOrMisplacedPopup();
 };

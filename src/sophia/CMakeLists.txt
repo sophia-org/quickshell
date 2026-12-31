@@ -3,7 +3,9 @@ pkg_check_modules(sophia-desktop REQUIRED IMPORTED_TARGET sophia-desktop)
 
 qt_add_library(quickshell-sophia STATIC
 	targets.cpp
+	painter.cpp
 	panel_window.cpp
+	popup_window.cpp
 	connection.cpp
 	session.c
 )

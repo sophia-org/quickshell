@@ -92,8 +92,8 @@ Steps, each ending in signed commits pushed to `origin/sophia`:
    never a position. Declare a target for each visible, enabled item that
    accepts mouse buttons, at most 64, and turn an activation into a press and
    release at the item's centre.
-4. **The popout.** A `PopupPositioner` turns the anchor into a popout
-   allocation request, and a dismissal hides the popup.
+4. **The popout.** A popup's anchor becomes a popout allocation request, and
+   a dismissal hides the popup.
 5. **Run it** on a private display with a build of Sophia from its checkout.
 
 What a bar cannot do until Sophia's side exists: hover styling and sliders
@@ -137,10 +137,26 @@ instead. The flake lock was not changed.
 
 ## Results retained on 2026-12-31
 
+**A popup as the bar's popout, not yet run in a Session.** `PopupWindow`
+anchored to the bar is shown as Sophia's one popout. The newest popup closes
+the one before it. Sophia opens a popout below the bar and keeps it on the
+output, so only the anchor's left edge and the gap below the bar are used. It
+is at most 1,024 pixels a side and 4 MiB, and its size is fixed while it is
+open: a popup that changes size is closed and opened again. A popup on a popup
+is hidden with a warning. When Sophia ends a popout (a press outside, a lock,
+the launcher or a refusal), the popup hides, its `closed` signal is sent and
+an active `HyprlandFocusGrab` that lists it sends `cleared`. Sophia uses up
+the press outside, so going from one popup to another by the bar takes two
+clicks.
+
+`src/sophia/test/session.c` runs `session.c` against a small fake Session that
+checks each request and frame. `src/sophia/test/bar.cpp` runs the Qt side.
+Neither shows how a real Session answers.
+
 **A bar on a running Sophia.** The module links the installed C SDK
 (`sophia-desktop` through pkg-config) and, when Session's launcher has
 supplied its descriptors, signs in as the bar on the protected pull path.
-`session.c` follows the SDK's own panel example without the popout. The
+`session.c` follows the SDK's own panel example. The
 first visible panel that reserves space and is anchored as a strip along one
 edge becomes the bar. Its picture is copied into the lent source at the
 granted size, its clickable items go out as targets and a click comes back as

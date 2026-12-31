@@ -1,30 +1,24 @@
 #include "panel_window.hpp"
 
-#include <qimage.h>
 #include <qnamespace.h>
 #include <qobject.h>
 #include <qqmlengine.h>
-#include <qquickrendercontrol.h>
 #include <qquickwindow.h>
 #include <qscreen.h>
 #include <qsize.h>
-#include <qstring.h>
-#include <qtenvironmentvariables.h>
-#include <qtimer.h>
 
 #include "../window/panelinterface.hpp"
 #include "../window/proxywindow.hpp"
 #include "connection.hpp"
+#include "painter.hpp"
 
 namespace qs::sophia {
 
 SophiaPanelWindow::SophiaPanelWindow(QObject* parent): ProxyWindowBase(parent) {
 	// clang-format off
-	QObject::connect(&this->control, &QQuickRenderControl::renderRequested, this, &SophiaPanelWindow::scheduleRender);
-	QObject::connect(&this->control, &QQuickRenderControl::sceneChanged, this, &SophiaPanelWindow::scheduleRender);
+	QObject::connect(&this->painter, &WindowPainter::frame, this, &SophiaPanelWindow::frame);
 	QObject::connect(this, &SophiaPanelWindow::anchorsChanged, this, &SophiaPanelWindow::updateDimensions);
 	QObject::connect(this, &SophiaPanelWindow::marginsChanged, this, &SophiaPanelWindow::updateDimensions);
-	QObject::connect(this, &ProxyWindowBase::backerVisibilityChanged, this, &SophiaPanelWindow::scheduleRender);
 	QObject::connect(this, &ProxyWindowBase::backerVisibilityChanged, this, [this] { SophiaConnection::instance()->offer(this); });
 	QObject::connect(this, &SophiaPanelWindow::exclusionModeChanged, this, [this] { SophiaConnection::instance()->offer(this); });
 	QObject::connect(this, &SophiaPanelWindow::anchorsChanged, this, [this] { SophiaConnection::instance()->offer(this); });
@@ -32,7 +26,7 @@ SophiaPanelWindow::SophiaPanelWindow(QObject* parent): ProxyWindowBase(parent) {
 }
 
 ProxiedWindow* SophiaPanelWindow::createQQuickWindow() {
-	return new ProxiedWindow(this, &this->control);
+	return new ProxiedWindow(this, &this->painter.control);
 }
 
 void SophiaPanelWindow::connectWindow() {
@@ -54,8 +48,7 @@ void SophiaPanelWindow::setGrantedSize(QSize size) {
 }
 
 void SophiaPanelWindow::resend() {
-	this->lastFrame = QImage();
-	this->scheduleRender();
+	this->painter.resend();
 }
 
 Qt::Edge SophiaPanelWindow::edge() const {
@@ -86,34 +79,8 @@ void SophiaPanelWindow::updateDimensions() {
 
 	if (size.isValid() && size != this->window->size()) {
 		this->window->resize(size);
-		this->scheduleRender();
+		this->painter.schedule();
 	}
-}
-
-void SophiaPanelWindow::scheduleRender() {
-	if (this->renderPending) return;
-	this->renderPending = true;
-	QTimer::singleShot(0, this, &SophiaPanelWindow::render);
-}
-
-void SophiaPanelWindow::render() {
-	this->renderPending = false;
-	if (this->window == nullptr || !this->isVisibleDirect()) return;
-
-	auto image = this->window->grabWindow();
-	// Qt asks for a render more often than the picture changes.
-	if (image.isNull() || image == this->lastFrame) return;
-	this->lastFrame = image;
-
-	// For looking at a panel before any connection exists: the newest picture of
-	// each panel, as PNG files in the named directory.
-	static const auto dumpDir = qEnvironmentVariable("QS_SOPHIA_DUMP_DIR");
-	if (!dumpDir.isEmpty()) {
-		auto id = QString::number(reinterpret_cast<quintptr>(this), 16); // NOLINT
-		image.save(QString("%1/panel-%2.png").arg(dumpDir, id));
-	}
-
-	emit this->frame(image);
 }
 
 SophiaPanelInterface::SophiaPanelInterface(QObject* parent)

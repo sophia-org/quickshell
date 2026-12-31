@@ -8,5 +8,5 @@ qt_add_qml_module(quickshell-sophia-hyprland
 
 install_qml_module(quickshell-sophia-hyprland)
 
-target_link_libraries(quickshell-sophia-hyprland PRIVATE Qt::Quick)
+target_link_libraries(quickshell-sophia-hyprland PRIVATE Qt::Quick quickshell-window)
 target_link_libraries(quickshell PRIVATE quickshell-sophia-hyprlandplugin)

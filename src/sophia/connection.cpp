@@ -21,8 +21,11 @@
 #include <unistd.h>
 
 #include "../core/generation.hpp"
+#include "../core/popupanchor.hpp"
 #include "../window/panelinterface.hpp"
+#include "../window/proxywindow.hpp"
 #include "panel_window.hpp"
+#include "popup_window.hpp"
 #include "services/client.hpp"
 #include "session.h"
 #include "targets.hpp"
@@ -113,7 +116,9 @@ void SophiaConnection::offer(SophiaPanelWindow* panel) {
 	if (this->failed || !qEnvironmentVariableIsSet("SOPHIA_LAUNCH_AUTH_FD")) return;
 	if (!this->offered.contains(panel)) {
 		this->offered.append(panel);
-		QObject::connect(panel, &QObject::destroyed, this, [this] { this->offer(nullptr); });
+		QObject::connect(panel, &QObject::destroyed, this, [this] {
+			this->offer(static_cast<SophiaPanelWindow*>(nullptr));
+		});
 	}
 	if (this->choosing) return;
 	// Later, because the first offer comes before the event loop runs, when
@@ -157,18 +162,107 @@ void SophiaConnection::choose() {
 		// The bar is hidden or gone: show nothing in its place, with no targets.
 		if (!this->hasBar) return;
 		this->hasBar = false;
-		this->picture = QImage();
-		this->painted.clear();
-		qs_sophia_dirty();
+		this->surfaces[QS_SOPHIA_BAR].picture = QImage();
+		this->surfaces[QS_SOPHIA_BAR].places.clear();
+		qs_sophia_dirty(QS_SOPHIA_BAR);
+		this->offer(static_cast<SophiaPopupWindow*>(nullptr));
 		this->turn();
 		return;
 	}
 
 	this->hasBar = true;
 	if (this->readable == nullptr && !this->start()) return;
-	QObject::connect(next, &SophiaPanelWindow::frame, this, &SophiaConnection::onFrame);
-	if (this->grant.isValid()) next->setGrantedSize(this->grant);
+	QObject::connect(next, &SophiaPanelWindow::frame, this, [this](const QImage& image) {
+		this->onFrame(QS_SOPHIA_BAR, image);
+	});
+	const auto grant = this->surfaces[QS_SOPHIA_BAR].grant;
+	if (grant.isValid()) next->setGrantedSize(grant);
 	next->resend();
+	// A popup may have been shown before its bar was chosen.
+	this->offer(static_cast<SophiaPopupWindow*>(nullptr));
+	this->turn();
+}
+
+void SophiaConnection::offer(SophiaPopupWindow* popup) {
+	if (this->failed || !qEnvironmentVariableIsSet("SOPHIA_LAUNCH_AUTH_FD")) return;
+	if (popup != nullptr && !popup->isVisibleDirect()) this->popups.removeAll(popup);
+	else if (popup != nullptr && !this->popups.contains(popup)) this->popups.append(popup);
+	if (this->arranging) return;
+	// Later, when a popup that replaces another has been shown and laid out.
+	this->arranging = true;
+	QTimer::singleShot(0, this, &SophiaConnection::arrange);
+}
+
+void SophiaConnection::arrange() {
+	this->arranging = false;
+	if (this->failed || this->readable == nullptr) return;
+
+	this->popups.removeIf([](const auto& popup) { return popup == nullptr; });
+	SophiaPopupWindow* next = nullptr;
+	const auto shown = this->popups;
+	for (auto it = shown.crbegin(); it != shown.crend(); ++it) {
+		// With no bar yet, or between two of them, a popup waits for the next.
+		if (*it == nullptr || this->bar == nullptr) continue;
+		auto* parent = (*it)->anchor()->bindableProxyWindow().value();
+		if (parent == nullptr || parent != this->bar.data()) {
+			qWarning() << "Sophia shows a popup on the bar only, not" << it->data();
+			(*it)->dismiss();
+		} else if (next == nullptr) next = *it;
+		else (*it)->dismiss();
+	}
+
+	const auto size = next == nullptr ? QSize() : QSize(next->implicitWidth(), next->implicitHeight());
+	// One that is gone leaves its id behind.
+	if (next == nullptr ? this->popupId == 0 : next == this->popup && size == this->popupSize) return;
+
+	if (next != this->popup) {
+		if (this->popup != nullptr) {
+			QObject::disconnect(this->popup, &SophiaPopupWindow::frame, this, nullptr);
+		}
+		if (next != nullptr) {
+			QObject::connect(next, &SophiaPopupWindow::frame, this, [this](const QImage& image) {
+				this->onFrame(QS_SOPHIA_POPOUT, image);
+			});
+		}
+	}
+	this->popup = next;
+	this->popupSize = size;
+	this->surfaces[QS_SOPHIA_POPOUT] = {};
+
+	if (next == nullptr) {
+		this->popupId = 0;
+		qs_sophia_popout(nullptr);
+		this->turn();
+		return;
+	}
+
+	// Where Wayland's rules would put it before keeping it on the output, which
+	// Sophia does itself.
+	auto* anchor = next->anchor();
+	anchor->updateAnchor();
+	const auto rect = anchor->windowRect();
+	const auto edges = anchor->edges();
+	const auto gravity = anchor->gravity();
+	auto x = edges.testFlag(Edges::Left)  ? rect.x()
+	       : edges.testFlag(Edges::Right) ? rect.x() + rect.width()
+	                                      : rect.x() + rect.width() / 2;
+	auto y = edges.testFlag(Edges::Top)    ? rect.y()
+	       : edges.testFlag(Edges::Bottom) ? rect.y() + rect.height()
+	                                       : rect.y() + rect.height() / 2;
+	if (gravity.testFlag(Edges::Left)) x -= size.width();
+	else if (!gravity.testFlag(Edges::Right)) x -= size.width() / 2;
+	if (gravity.testFlag(Edges::Top)) y -= size.height();
+	else if (!gravity.testFlag(Edges::Bottom)) y -= size.height() / 2;
+
+	this->popupId = this->nextPopupId++;
+	const struct qs_sophia_popout popout = {
+	    .id = this->popupId,
+	    .x = static_cast<uint32_t>(qMax(0, x)),
+	    .gap = static_cast<uint32_t>(qMax(0, y - this->bar->height())),
+	    .width = static_cast<uint32_t>(qMax(0, size.width())),
+	    .height = static_cast<uint32_t>(qMax(0, size.height())),
+	};
+	qs_sophia_popout(&popout);
 	this->turn();
 }
 
@@ -176,6 +270,7 @@ bool SophiaConnection::start() {
 	const qs_sophia_host host = {
 	    .self = this,
 	    .granted = &SophiaConnection::granted,
+	    .closed = &SophiaConnection::closed,
 	    .paint = &SophiaConnection::paint,
 	    .targets = &SophiaConnection::targets,
 	    .click = &SophiaConnection::click,
@@ -219,37 +314,63 @@ void SophiaConnection::turn() {
 	this->timer.start(qs_sophia_timeout());
 }
 
-void SophiaConnection::onFrame(const QImage& image) {
-	if (image.size() != this->grant) {
-		// Before the grant, or before the panel took its size, there is another to
+void SophiaConnection::onFrame(uint32_t surface, const QImage& image) {
+	auto& s = this->surfaces.at(surface);
+	if (image.size() != s.grant) {
+		// Before the grant, or before the window took its size, there is another to
 		// come. A scaled picture would never fit.
-		if (this->grant.isValid() && image.devicePixelRatio() != 1) {
-			qWarning() << "The bar's picture is scaled and cannot be shown:" << image.size();
+		if (s.grant.isValid() && image.devicePixelRatio() != 1) {
+			qWarning() << "A picture is scaled and cannot be shown:" << image.size();
 		}
 		return;
 	}
-	this->picture = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-	this->collect();
-	qs_sophia_dirty();
+	s.picture = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+	this->collect(surface);
+	qs_sophia_dirty(surface);
 	this->turn();
 }
 
-void SophiaConnection::granted(void* self, uint32_t width, uint32_t height) {
+void SophiaConnection::granted(void* self, uint32_t surface, uint32_t width, uint32_t height) {
 	auto* that = static_cast<SophiaConnection*>(self);
-	that->grant = QSize(static_cast<int>(width), static_cast<int>(height));
+	const auto grant = QSize(static_cast<int>(width), static_cast<int>(height));
+	that->surfaces.at(surface).grant = grant;
+	if (surface == QS_SOPHIA_POPOUT) {
+		if (that->popup != nullptr) that->popup->setGrantedSize(grant);
+		return;
+	}
 	if (that->bar == nullptr) return;
-	that->bar->setGrantedSize(that->grant);
+	that->bar->setGrantedSize(grant);
 	that->bar->resend();
 }
 
-void SophiaConnection::paint(void* self, uint8_t* pixels, uint32_t width, uint32_t height) {
+void SophiaConnection::closed(void* self, uint64_t id) {
 	auto* that = static_cast<SophiaConnection*>(self);
-	const auto& picture = that->picture;
+	if (id != that->popupId) return;
+	// Forget it first: it may be shown again at once, and is then a new one.
+	auto* popup = that->popup.data();
+	that->popup = nullptr;
+	that->popupId = 0;
+	that->surfaces[QS_SOPHIA_POPOUT] = {};
+	if (popup == nullptr) return;
+	QObject::disconnect(popup, &SophiaPopupWindow::frame, that, nullptr);
+	popup->dismiss();
+}
+
+void SophiaConnection::paint(
+    void* self,
+    uint32_t surface,
+    uint8_t* pixels,
+    uint32_t width,
+    uint32_t height
+) {
+	auto& s = static_cast<SophiaConnection*>(self)->surfaces.at(surface);
+	const auto& picture = s.picture;
 	const auto row = static_cast<size_t>(width) * 4;
+	s.painted = s.places;
 
 	// Premultiplied ARGB32 is BGRA in memory on a little-endian machine, which
 	// is what Sophia takes. A picture of another size is cut or padded: the
-	// panel draws again at the granted size.
+	// window draws again at the granted size.
 	std::memset(pixels, 0, row * height);
 	if (picture.isNull()) return;
 
@@ -260,22 +381,30 @@ void SophiaConnection::paint(void* self, uint8_t* pixels, uint32_t width, uint32
 	}
 }
 
-void SophiaConnection::collect() {
-	this->painted.clear();
-	if (this->bar == nullptr || this->bar->backingWindow() == nullptr) return;
+QQuickWindow* SophiaConnection::window(uint32_t surface) const {
+	if (surface == QS_SOPHIA_POPOUT) return this->popup ? this->popup->backingWindow() : nullptr;
+	return this->bar ? this->bar->backingWindow() : nullptr;
+}
+
+void SophiaConnection::collect(uint32_t surface) {
+	auto& places = this->surfaces.at(surface).places;
+	places.clear();
+	auto* window = this->window(surface);
+	if (window == nullptr) return;
 
 	// Sophia refuses a picture whose targets overlap, and Qt's items nest. The
 	// item drawn on top keeps its whole rectangle; one beneath keeps what is
 	// left of its own, as separate rectangles.
-	const auto found = collectTargets(this->bar->backingWindow());
+	const auto found = collectTargets(window);
 	QRegion covered;
 	for (auto it = found.crbegin(); it != found.crend(); ++it) {
 		const auto visible = QRegion(it->bounds) - covered;
 		covered += it->bounds;
 		auto part = 0;
 		for (const auto& rect: visible) {
-			this->painted.append({
+			places.append({
 			    .target = {
+			        .surface = surface,
 			        .id = this->idFor(it->item, part++),
 			        .x = rect.x(),
 			        .y = rect.y(),
@@ -303,13 +432,18 @@ uint32_t SophiaConnection::targets(
     void* self,
     uint64_t generation,
     uint64_t shown,
+    int popout,
     qs_sophia_target* out,
     uint32_t max
 ) {
 	auto* that = static_cast<SophiaConnection*>(self);
 	// One picture is on its way at a time, so only the shown one still counts.
 	that->sent.removeIf([shown](auto entry) { return entry.key() != shown; });
-	auto places = that->painted.first(qMin(that->painted.size(), static_cast<qsizetype>(max)));
+	// The popout's come first, so that the bar's cannot crowd them out.
+	auto places = QList<Place>();
+	if (popout != 0) places = that->surfaces[QS_SOPHIA_POPOUT].painted;
+	places += that->surfaces[QS_SOPHIA_BAR].painted;
+	places.resize(qMin(places.size(), static_cast<qsizetype>(max)));
 	for (qsizetype i = 0; i < places.size(); i++) out[i] = places.at(i).target;
 	that->sent.insert(generation, places);
 	return static_cast<uint32_t>(places.size());
@@ -317,11 +451,11 @@ uint32_t SophiaConnection::targets(
 
 void SophiaConnection::click(void* self, uint64_t generation, uint64_t id) {
 	auto* that = static_cast<SophiaConnection*>(self);
-	if (that->bar == nullptr || that->bar->backingWindow() == nullptr) return;
-	auto* window = that->bar->backingWindow();
 
 	for (const auto& place: that->sent.value(generation)) {
 		if (place.target.id != id) continue;
+		auto* window = that->window(place.target.surface);
+		if (window == nullptr) return;
 		// Sophia says which rectangle and never where in it, so its centre.
 		const auto& t = place.target;
 		const auto rect = QRect(t.x, t.y, static_cast<int>(t.width), static_cast<int>(t.height));

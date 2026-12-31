@@ -10,7 +10,9 @@
 #include <qqmlcomponent.h>
 #include <qqmlengine.h>
 #include <qquickitem.h>
+#include <qregularexpression.h>
 #include <qset.h>
+#include <qsignalspy.h>
 #include <qsize.h>
 #include <qtenvironmentvariables.h>
 #include <qtest.h>
@@ -18,10 +20,13 @@
 #include <unistd.h>
 
 #include "../../window/panelinterface.hpp"
+#include "../../window/proxywindow.hpp"
 #include "../panel_window.hpp"
+#include "../popup_window.hpp"
 #include "../session.h"
 
 using qs::sophia::SophiaPanelWindow;
+using qs::sophia::SophiaPopupWindow;
 
 namespace {
 
@@ -44,6 +49,13 @@ struct {
 	quint64 shown = 0;
 	QImage picture;
 	QList<qs_sophia_target> targets;
+
+	// The popout asked for, the one with space, and what was painted of it.
+	struct qs_sophia_popout wanted {};
+	quint64 open = 0;
+	bool popoutDirty = false;
+	QImage popout;
+	QList<quint64> opened;
 } session; // NOLINT
 
 } // namespace
@@ -55,7 +67,13 @@ int qs_sophia_interrupted() { return 0; }
 const sophia_la_client* qs_sophia_login() { return nullptr; }
 short qs_sophia_events() { return 0; }
 int qs_sophia_timeout() { return 5; }
-void qs_sophia_dirty() { session.dirty = true; }
+void qs_sophia_dirty(uint32_t surface) {
+	(surface == QS_SOPHIA_POPOUT ? session.popoutDirty : session.dirty) = true;
+}
+void qs_sophia_popout(const struct qs_sophia_popout* popout) {
+	if (popout == nullptr) session.wanted = {};
+	else session.wanted = *popout;
+}
 void qs_sophia_stop() {}
 
 int qs_sophia_start(const qs_sophia_host* host) {
@@ -70,16 +88,40 @@ int qs_sophia_turn() {
 	auto& s = session;
 	if (!s.granted) {
 		s.granted = true;
-		s.host.granted(s.host.self, SIZE.width(), SIZE.height());
+		s.host.granted(s.host.self, QS_SOPHIA_BAR, SIZE.width(), SIZE.height());
 	}
 	if (s.clicked != 0) s.host.click(s.host.self, s.shown, std::exchange(s.clicked, 0));
+	if (s.open != s.wanted.id) {
+		s.open = s.wanted.id;
+		s.popout = QImage();
+		s.popoutDirty = false;
+		s.dirty = true;
+		if (s.open != 0) {
+			s.opened.append(s.open);
+			s.host.granted(s.host.self, QS_SOPHIA_POPOUT, s.wanted.width, s.wanted.height);
+		}
+	}
+	if (s.popoutDirty && s.open != 0 && !s.cancel) {
+		const auto size = QSize(static_cast<int>(s.wanted.width), static_cast<int>(s.wanted.height));
+		s.popout = QImage(size, QImage::Format_ARGB32_Premultiplied);
+		s.host.paint(s.host.self, QS_SOPHIA_POPOUT, s.popout.bits(), s.wanted.width, s.wanted.height);
+		s.popoutDirty = false;
+		s.dirty = true;
+	}
 	if (!s.dirty) return 0;
 
 	auto picture = QImage(SIZE, QImage::Format_ARGB32_Premultiplied);
 	auto found = std::array<qs_sophia_target, 64>();
-	s.host.paint(s.host.self, picture.bits(), SIZE.width(), SIZE.height());
+	s.host.paint(s.host.self, QS_SOPHIA_BAR, picture.bits(), SIZE.width(), SIZE.height());
 	s.generation++;
-	auto count = s.host.targets(s.host.self, s.generation, s.shown, found.data(), found.size());
+	auto count = s.host.targets(
+	    s.host.self,
+	    s.generation,
+	    s.shown,
+	    static_cast<int>(!s.popout.isNull()),
+	    found.data(),
+	    found.size()
+	);
 	if (s.cancel) {
 		s.cancelled++;
 		return 0;
@@ -107,7 +149,7 @@ std::unique_ptr<SophiaPanelWindow> topBar(SophiaPanelWindow* old = nullptr) {
 	return panel;
 }
 
-QQuickItem* addButton(SophiaPanelWindow& panel, int x, const char* color, int width = 20) {
+QQuickItem* addButton(ProxyWindowBase& panel, int x, const char* color, int width = 20) {
 	static auto engine = QQmlEngine(); // NOLINT
 	auto component = QQmlComponent(&engine);
 	component.setData(
@@ -296,6 +338,149 @@ void TestSophiaBar::staleClickIsDropped() { // NOLINT
 	click(id);
 	QCOMPARE(clicks(button), 0);
 	QCOMPARE(clicks(cover), 0);
+}
+
+namespace {
+
+// A popup on the bar, below x, with one button in its corner.
+std::unique_ptr<SophiaPopupWindow>
+popupAt(ProxyWindowBase& parent, int x, const char* color, QSize size = QSize(200, 100)) {
+	auto popup = std::make_unique<SophiaPopupWindow>();
+	popup->setImplicitWidth(size.width());
+	popup->setImplicitHeight(size.height());
+	popup->anchor()->setWindow(&parent);
+	popup->anchor()->setRect(Box(x, SIZE.height() + 6, 1, 1));
+	popup->reload();
+	addButton(*popup, 10, color);
+	return popup;
+}
+
+QColor popoutAt(int x) {
+	return session.popout.isNull() ? QColor() : session.popout.pixelColor(x, 5);
+}
+
+quint64 popoutTarget() {
+	auto it = std::ranges::find(session.targets, QS_SOPHIA_POPOUT, &qs_sophia_target::surface);
+	return it == session.targets.end() ? 0 : it->id;
+}
+
+} // namespace
+
+void TestSophiaBar::popupIsThePopout() { // NOLINT
+	auto panel = topBar();
+	auto* onBar = addButton(*panel, 10, "#ff0000");
+	auto popup = popupAt(*panel, 300, "#00ff00");
+	auto* button = popup->contentItem()->childItems().first();
+	QTRY_COMPARE(shownAt(15), QColor(255, 0, 0));
+	settle();
+	QCOMPARE(session.open, 0);
+
+	popup->setVisible(true);
+	QTRY_COMPARE(popoutAt(15), QColor(0, 255, 0));
+	QCOMPARE(session.wanted.x, 300);
+	QCOMPARE(session.wanted.gap, 6);
+	QCOMPARE(session.popout.size(), QSize(200, 100));
+	QTRY_COMPARE(session.targets.size(), 2);
+
+	// Each click reaches its own window, though both buttons are at x 10.
+	click(popoutTarget());
+	QCOMPARE(clicks(button), 1);
+	QCOMPARE(clicks(onBar), 0);
+	click(idAt(10) == popoutTarget() ? session.targets.last().id : idAt(10));
+	QCOMPARE(clicks(button), 1);
+	QCOMPARE(clicks(onBar), 1);
+
+	button->setX(50);
+	QTRY_COMPARE(popoutAt(55), QColor(0, 255, 0));
+
+	popup->setVisible(false);
+	QTRY_COMPARE(session.open, 0);
+	QTRY_COMPARE(session.targets.size(), 1);
+
+	// Opened again, it is a new popout with the same picture.
+	const auto before = session.opened.size();
+	popup->setVisible(true);
+	QTRY_COMPARE(popoutAt(55), QColor(0, 255, 0));
+	QCOMPARE(session.opened.size(), before + 1);
+}
+
+void TestSophiaBar::newestPopupWins() { // NOLINT
+	auto panel = topBar();
+	auto first = popupAt(*panel, 100, "#ff0000");
+	auto second = popupAt(*panel, 300, "#0000ff");
+	auto closed = QSignalSpy(first.get(), &ProxyWindowBase::closed);
+	first->setVisible(true);
+	QTRY_COMPARE(popoutAt(15), QColor(255, 0, 0));
+
+	second->setVisible(true);
+	QTRY_COMPARE(popoutAt(15), QColor(0, 0, 255));
+	QVERIFY(!first->isVisible());
+	QCOMPARE(closed.size(), 1);
+
+	// The first does not come back.
+	second->setVisible(false);
+	QTRY_COMPARE(session.open, 0);
+	settle();
+	QCOMPARE(session.open, 0);
+}
+
+void TestSophiaBar::closedPopupHides() { // NOLINT
+	auto panel = topBar();
+	auto popup = popupAt(*panel, 100, "#ff0000");
+	auto closed = QSignalSpy(popup.get(), &ProxyWindowBase::closed);
+	popup->setVisible(true);
+	QTRY_COMPARE(popoutAt(15), QColor(255, 0, 0));
+
+	// An id that is no longer the popout's changes nothing.
+	session.host.closed(session.host.self, session.open + 100);
+	QVERIFY(popup->isVisible());
+
+	const auto id = session.open;
+	session.wanted = {};
+	session.host.closed(session.host.self, id);
+	QVERIFY(!popup->isVisible());
+	QCOMPARE(closed.size(), 1);
+
+	// Shown again before anything else runs, it opens again.
+	popup->setVisible(true);
+	QTRY_VERIFY(session.open > id && popoutAt(15) == QColor(255, 0, 0));
+	QCOMPARE(closed.size(), 1);
+}
+
+void TestSophiaBar::resizedPopupOpensAgain() { // NOLINT
+	auto panel = topBar();
+	auto popup = popupAt(*panel, 100, "#ff0000");
+	popup->setVisible(true);
+	QTRY_COMPARE(popoutAt(15), QColor(255, 0, 0));
+	const auto id = session.open;
+
+	popup->setImplicitWidth(250);
+	popup->setImplicitHeight(150);
+	QTRY_VERIFY(session.open > id && popoutAt(15) == QColor(255, 0, 0));
+	QCOMPARE(session.popout.size(), QSize(250, 150));
+	// Both changes together open it once.
+	QCOMPARE(session.opened.last(), id + 1);
+	QVERIFY(popup->isVisible());
+}
+
+void TestSophiaBar::goneOrMisplacedPopup() { // NOLINT
+	auto panel = topBar();
+	auto popup = popupAt(*panel, 100, "#ff0000");
+	popup->setVisible(true);
+	QTRY_COMPARE(popoutAt(15), QColor(255, 0, 0));
+
+	// A popup on the popup is refused, and leaves it alone.
+	auto nested = popupAt(*popup, 10, "#00ff00");
+	const auto id = session.open;
+	QTest::ignoreMessage(QtWarningMsg, QRegularExpression("on the bar only"));
+	nested->setVisible(true);
+	QTRY_VERIFY(!nested->isVisible());
+	settle();
+	QCOMPARE(session.open, id);
+
+	nested.reset();
+	popup.reset();
+	QTRY_COMPARE(session.open, 0);
 }
 
 QTEST_MAIN(TestSophiaBar);

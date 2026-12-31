@@ -7,6 +7,7 @@
 #include "../core/plugin.hpp"
 #include "connection.hpp"
 #include "panel_window.hpp"
+#include "popup_window.hpp"
 
 namespace {
 
@@ -29,6 +30,13 @@ class SophiaPlugin: public QsEnginePlugin {
 		    1,
 		    0,
 		    "PanelWindow"
+		);
+
+		qmlRegisterType<qs::sophia::SophiaPopupWindow>(
+		    "Quickshell._SophiaOverlay",
+		    1,
+		    0,
+		    "PopupWindow"
 		);
 
 		qmlRegisterModuleImport(

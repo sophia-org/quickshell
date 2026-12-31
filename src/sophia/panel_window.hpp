@@ -4,13 +4,13 @@
 #include <qnamespace.h>
 #include <qobject.h>
 #include <qproperty.h>
-#include <qquickrendercontrol.h>
 #include <qsize.h>
 #include <qtclasshelpermacros.h>
 #include <qtmetamacros.h>
 
 #include "../window/panelinterface.hpp"
 #include "../window/proxywindow.hpp"
+#include "painter.hpp"
 
 namespace qs::sophia {
 
@@ -67,18 +67,12 @@ signals:
 	void aboveWindowsChanged();
 	void focusableChanged();
 
-private slots:
-	void scheduleRender();
-	void render();
-
 private:
 	void updateDimensions();
 
-	QQuickRenderControl control;
+	WindowPainter painter {this};
 	QSize outputSize;
 	QSize grantedSize;
-	bool renderPending = false;
-	QImage lastFrame;
 
 	// clang-format off
 	Q_OBJECT_BINDABLE_PROPERTY(SophiaPanelWindow, Anchors, bAnchors, &SophiaPanelWindow::anchorsChanged);

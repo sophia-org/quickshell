@@ -1,8 +1,8 @@
 #pragma once
 
-/* One bar on the protected pull path of Sophia's shell role, through the
- * installed C SDK. Kept in C because the SDK's headers are C. It follows the
- * SDK's own panel example, without the popout. */
+/* One bar and at most one popout on the protected pull path of Sophia's shell
+ * role, through the installed C SDK. Kept in C because the SDK's headers are C.
+ * It follows the SDK's own panel example. */
 
 #include <stdint.h>
 
@@ -12,24 +12,45 @@ extern "C" {
 
 struct sophia_la_client;
 
+enum { QS_SOPHIA_BAR, QS_SOPHIA_POPOUT, QS_SOPHIA_SURFACES };
+
 struct qs_sophia_target {
+	uint32_t surface;
 	/* Not zero. The same item keeps its id, and an id is never used again. */
 	uint64_t id;
 	int32_t x, y;
 	uint32_t width, height;
 };
 
+struct qs_sophia_popout {
+	/* Not zero, and never used again. */
+	uint64_t id;
+	/* Its left edge along the bar, and the gap below the bar. Sophia moves it
+	 * along the bar where it would leave the output. */
+	uint32_t x, gap;
+	uint32_t width, height;
+};
+
 /* Called from qs_sophia_turn only. */
 struct qs_sophia_host {
 	void* self;
-	/* Sophia gave the bar this many pixels. */
-	void (*granted)(void* self, uint32_t width, uint32_t height);
+	/* Sophia gave the surface this many pixels. */
+	void (*granted)(void* self, uint32_t surface, uint32_t width, uint32_t height);
+	/* The popout with this id is refused, dismissed or taken away. */
+	void (*closed)(void* self, uint64_t id);
 	/* Fill width * height premultiplied BGRA pixels. */
-	void (*paint)(void* self, uint8_t* pixels, uint32_t width, uint32_t height);
-	/* The clickable items of the picture last painted, at most max. The host
-	 * must remember them under this generation, and those of the shown one.
-	 * It can forget every other. */
-	uint32_t (*targets)(void* self, uint64_t generation, uint64_t shown, struct qs_sophia_target* out, uint32_t max);
+	void (*paint)(void* self, uint32_t surface, uint8_t* pixels, uint32_t width, uint32_t height);
+	/* The clickable items of the pictures last painted, at most max, with those
+	 * of the popout if it is in this frame. The host must remember them under
+	 * this generation, and those of the shown one. It can forget every other. */
+	uint32_t (*targets)(
+	    void* self,
+	    uint64_t generation,
+	    uint64_t shown,
+	    int popout,
+	    struct qs_sophia_target* out,
+	    uint32_t max
+	);
 	/* The target with this id was clicked in the picture of that generation. */
 	void (*click)(void* self, uint64_t generation, uint64_t id);
 };
@@ -51,8 +72,11 @@ short qs_sophia_events(void);
 int qs_sophia_timeout(void);
 /* Do what is due. -1 when the session is over. */
 int qs_sophia_turn(void);
-/* The picture changed. */
-void qs_sophia_dirty(void);
+/* The surface's picture changed. */
+void qs_sophia_dirty(uint32_t surface);
+/* Show this popout in place of any other, or none. All sizes in pixels. Paint
+ * it once it is granted. Not from a host callback. */
+void qs_sophia_popout(const struct qs_sophia_popout* popout);
 void qs_sophia_stop(void);
 
 #ifdef __cplusplus

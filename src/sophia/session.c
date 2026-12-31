@@ -20,10 +20,12 @@
 #include "sophia_shell_session.h"
 
 enum { MSIZE = 8192, QUEUE = 65536, OBJECTS = 65536, REPLY_MS = 5000, RETRY_MS = 1000 };
-enum { CREATE = 1 };
-enum { GRANTED = 1, INVALIDATED = 4 };
+enum { CREATE = 1, RELEASE = 3 };
+enum { GRANTED = 1, REFUSED = 2, RELEASED = 3, INVALIDATED = 4 };
 enum { PREPARED = 1, PRESENTED = 2 };
+enum { INVOKED = 1, DISMISSED = 2, CANCELLED = 3 };
 enum { MAX_TARGETS = 64 };
+enum { BAR = QS_SOPHIA_BAR, POPOUT = QS_SOPHIA_POPOUT, SURFACES = QS_SOPHIA_SURFACES };
 
 enum use { FREE, LENT, READY, SHOWN, RETIRING };
 struct picture {
@@ -39,16 +41,17 @@ static struct sophia_session_pins pins = {{-1, -1}};
 static struct sophia_ss session;
 static struct sophia_ss_panel panel;
 static struct sophia_sf_outputs outputs;
-static struct picture pictures[2]; /* One on screen and one for the next frame. */
-static allocation site;
+/* For each surface, one on screen and one for the next frame. */
+static struct picture pictures[SURFACES][2];
+static allocation sites[SURFACES];
 static struct sophia_sf_allocation_request asked;
 static uint64_t retry_at, asked_until, next_transaction = 2, next_picture = 1;
 static uint64_t generation = 1, shown_generation, shown_epoch;
-static uint64_t frame_ids[MAX_TARGETS], shown_ids[MAX_TARGETS];
-static uint32_t shown_targets;
+static struct qs_sophia_target frame_targets[MAX_TARGETS], shown_targets[MAX_TARGETS];
+static uint32_t frame_count, shown_count;
 static volatile sig_atomic_t interrupted;
-static struct picture* frame;
-static uint32_t frame_targets;
+/* The frame that Session is deciding on, or one with no pictures. */
+static struct picture* frame[SURFACES];
 static unsigned presented;
 static uint64_t tickets[SOPHIA_SS_SLOTS];
 static unsigned ticket_count;
@@ -56,7 +59,13 @@ static struct {
 	uint64_t generation, qid;
 	int due;
 } objects[SOPHIA_SF_FOCUSED_LABELS + 1];
-static int fetching, thickness, bound, dirty, running;
+static int fetching, thickness, bound, dirty[SURFACES], running;
+/* The popout to show, and the one that has space. No id means none. */
+static struct qs_sophia_popout wanted;
+static uint64_t asked_popout, granted_popout;
+/* Session took the space back. Its pictures still have to be given up. */
+static int popout_dismissed, popout_bound;
+static uint32_t last_drawn;
 static uint64_t stream;
 static void* source;
 
@@ -152,39 +161,56 @@ static int check_tickets(void) {
 	return 0;
 }
 
-static struct picture* find(enum use use) {
+static struct picture* find(uint32_t surface, enum use use) {
 	int i;
 	for (i = 0; i < 2; i++)
-		if (pictures[i].id && pictures[i].use == use) return &pictures[i];
+		if (pictures[surface][i].id && pictures[surface][i].use == use) return &pictures[surface][i];
 	return NULL;
 }
 static struct picture* named(uint64_t id, uint64_t version) {
 	int i;
-	for (i = 0; i < 2; i++)
-		if (pictures[i].id == id && pictures[i].generation == version) return &pictures[i];
+	for (i = 0; i < SURFACES * 2; i++) {
+		struct picture* p = &pictures[i / 2][i % 2];
+		if (p->id == id && p->generation == version) return p;
+	}
 	return NULL;
 }
 
-static int is_shown(uint64_t id) {
+static int is_shown(uint32_t surface, uint64_t id) {
 	uint32_t i;
-	for (i = 0; i < shown_targets; i++)
-		if (shown_ids[i] == id) return 1;
+	for (i = 0; i < shown_count; i++)
+		if (shown_targets[i].surface == surface && shown_targets[i].id == id) return 1;
 	return 0;
+}
+static int same_site(const allocation* a, uint64_t id, uint64_t version) {
+	return id && a->allocation_id == id && a->allocation_generation == version;
+}
+/* Whether the popout on record is the one to show, and still has its space. */
+static int live(void) {
+	return granted_popout && granted_popout == wanted.id && !popout_dismissed;
+}
+static void popout_closed(uint64_t id) {
+	if (wanted.id == id) wanted.id = 0;
+	host.closed(host.self, id);
 }
 
 static int click(const struct sophia_sf_action* a) {
 	static uint64_t last_click;
 	struct sophia_sf_record r = {0};
 	struct sophia_sf_action_ack* k = &r.value.action_ack;
-	const int accepted = a->allocation_id == site.allocation_id
-	                  && a->allocation_generation == site.allocation_generation && shown_generation
+	const int popout = granted_popout && !popout_dismissed
+	                && same_site(&sites[POPOUT], a->allocation_id, a->allocation_generation);
+	const int bar = same_site(&sites[BAR], a->allocation_id, a->allocation_generation);
+	/* A press outside the popout. Session takes the space back by itself. */
+	const int dismissed = popout && a->kind == DISMISSED;
+	const int accepted = (bar || popout) && shown_generation
 	                  && a->candidate_generation == shown_generation
 	                  && a->presentation_epoch == shown_epoch && a->interaction_generation == 1
-	                  && is_shown(a->target_id)
-	                  && a->target_generation == 1 && a->action_id == 1 && a->kind == 1 && !a->reason
+	                  && is_shown(popout ? POPOUT : BAR, a->target_id)
+	                  && a->target_generation == 1 && a->action_id == 1 && a->kind == INVOKED && !a->reason
 	                  && a->event_id > last_click;
 	int status;
-	if (a->kind == 3) return 0; /* Session withdrew it. */
+	if (a->kind == CANCELLED) return 0; /* Session withdrew it. */
 	r.header.kind = SOPHIA_SF_ACTION_ACK;
 	*k = (struct sophia_sf_action_ack) {next_transaction,
 	                                    a->grant_connection_epoch,
@@ -200,10 +226,16 @@ static int click(const struct sophia_sf_action* a) {
 	                                    a->target_generation,
 	                                    a->action_id,
 	                                    a->event_id,
-	                                    accepted ? 1 : 2};
+	                                    accepted || dismissed ? 1 : 2};
 	if ((status = send_record(&r)) != 0) return status;
 	next_transaction++;
 	if (a->event_id > last_click) last_click = a->event_id;
+	if (dismissed) {
+		fputs("quickshell-sophia: a press outside closes the popout\n", stderr);
+		retry_at = 0;
+		popout_closed(granted_popout);
+		return 0;
+	}
 	fprintf(
 	    stderr,
 	    "quickshell-sophia: click target %llu %s\n",
@@ -215,12 +247,27 @@ static int click(const struct sophia_sf_action* a) {
 }
 
 static int allocated(const allocation* a) {
-	if (a->status == INVALIDATED || !asked.operation
+	const uint16_t operation = asked.operation, surface = (uint16_t) (asked.role - 1);
+	if (a->status == INVALIDATED || !operation
 	    || asked.allocation_request_id != a->allocation_request_id)
 	{
-		/* Not asked for. Only the loss of its own space ends the bar. */
-		if (site.allocation_id && a->allocation_id == site.allocation_id)
+		/* Not asked for. Only the loss of its own space ends the bar. A lock or a
+		 * launcher takes the popout. */
+		if (sites[BAR].allocation_id && a->allocation_id == sites[BAR].allocation_id)
 			return fail("Session took back the bar");
+		if ((a->status == INVALIDATED || a->status == RELEASED) && granted_popout && !popout_dismissed
+		    && same_site(&sites[POPOUT], a->allocation_id, a->allocation_generation))
+		{
+			if (popout_bound
+			    && sophia_ss_panel_release_popout(&panel, a->allocation_id, a->allocation_generation))
+				return fail("the popout was already gone");
+			popout_dismissed = 1;
+			popout_bound = 0;
+			retry_at = 0;
+			fputs("quickshell-sophia: Session took the popout\n", stderr);
+			popout_closed(granted_popout);
+			return 0;
+		}
 		fprintf(
 		    stderr,
 		    "quickshell-sophia: ignored a result for allocation %llu status %u\n",
@@ -230,36 +277,62 @@ static int allocated(const allocation* a) {
 		return 0;
 	}
 	retry_at = 0;
-	if (a->status != GRANTED) return fail("Session refused the bar its space");
-	site = *a;
 	asked.operation = 0;
-	fprintf(stderr, "quickshell-sophia: bar granted %ux%u\n", a->pixel_width, a->pixel_height);
-	host.granted(host.self, a->pixel_width, a->pixel_height);
+	if (operation == RELEASE) {
+		/* A refusal crossed Session's own dismissal. The space is gone. */
+		if (a->status == REFUSED && popout_dismissed) return 0;
+		if (a->status != RELEASED) return fail("Session did not take the popout's space");
+		if (popout_bound
+		    && sophia_ss_panel_release_popout(&panel, a->allocation_id, a->allocation_generation))
+			return fail("the popout was already gone");
+		granted_popout = 0;
+		popout_bound = 0;
+		return 0;
+	}
+	if (a->status != GRANTED) {
+		if (surface == BAR) return fail("Session refused the bar its space");
+		fprintf(stderr, "quickshell-sophia: popout refused reason %u\n", a->reason);
+		popout_closed(asked_popout);
+		return 0;
+	}
+	sites[surface] = *a;
+	if (surface == POPOUT) {
+		granted_popout = asked_popout;
+		popout_dismissed = popout_bound = dirty[POPOUT] = 0;
+	}
+	fprintf(
+	    stderr,
+	    "quickshell-sophia: %s granted %ux%u\n",
+	    surface == POPOUT ? "popout" : "bar",
+	    a->pixel_width,
+	    a->pixel_height
+	);
+	if (surface == BAR || live()) host.granted(host.self, surface, a->pixel_width, a->pixel_height);
 	return 0;
 }
 
 static int frame_outcome(const struct sophia_sft_outcome* o) {
 	int i;
 	if (o->candidate.kind == PREPARED) return 0;
-	if (!frame) return fail("an outcome for no frame");
+	if (!frame[BAR]) return fail("an outcome for no frame");
 	if (o->candidate.kind != PRESENTED) {
 		fprintf(stderr, "quickshell-sophia: frame not shown reason %u\n", o->candidate.reason);
 		retry_at = now_ms() + RETRY_MS;
-		frame = NULL;
+		frame[BAR] = frame[POPOUT] = NULL;
 		return 0;
 	}
-	for (i = 0; i < 2; i++) {
-		struct picture* p = &pictures[i];
-		if (p == frame) p->use = SHOWN;
+	for (i = 0; i < SURFACES * 2; i++) {
+		struct picture* p = &pictures[i / 2][i % 2];
+		if (p == frame[BAR] || p == frame[POPOUT]) p->use = SHOWN;
 		else if (p->use == SHOWN) p->use = RETIRING;
 	}
 	shown_generation = o->candidate.candidate_generation;
 	shown_epoch = o->candidate.presentation_epoch;
-	shown_targets = frame_targets;
-	memcpy(shown_ids, frame_ids, sizeof shown_ids);
+	shown_count = frame_count;
+	memcpy(shown_targets, frame_targets, sizeof shown_targets);
 	if (!presented++)
-		fprintf(stderr, "quickshell-sophia: presented bar with %u targets\n", frame_targets);
-	frame = NULL;
+		fprintf(stderr, "quickshell-sophia: presented bar with %u targets\n", frame_count);
+	frame[BAR] = frame[POPOUT] = NULL;
 	return 0;
 }
 
@@ -285,7 +358,7 @@ static int event(const struct sophia_sf_record* e) {
 		}
 		fprintf(stderr, "quickshell-sophia: picture cancelled reason %u\n", v->reason);
 		p->use = FREE;
-		dirty = 1;
+		dirty[p >= pictures[POPOUT] ? POPOUT : BAR] = 1;
 		retry_at = now_ms() + RETRY_MS;
 		return 0;
 	}
@@ -304,7 +377,7 @@ static int event(const struct sophia_sf_record* e) {
 			return fail("Session refused the frame stream");
 		fprintf(stderr, "quickshell-sophia: frame refused reason %u\n", e->value.frame.refused.reason);
 		retry_at = now_ms() + RETRY_MS;
-		frame = NULL;
+		frame[BAR] = frame[POPOUT] = NULL;
 		return 0;
 	default: return 0;
 	}
@@ -338,37 +411,62 @@ static int fetch(void) {
 	return 0;
 }
 
-static int ask_for_bar(void) {
+static int ask(uint16_t operation, uint32_t surface) {
 	const struct sophia_sf_limits* l = sophia_ss_limits(&session);
 	const struct sophia_sf_content_output_facts_entry* o = &outputs.outputs[0];
+	const allocation* bar = &sites[BAR];
 	struct sophia_sf_record r = {0};
 	struct sophia_sf_allocation_request* v = &r.value.allocation_request;
 	int status;
+#define LOGICAL(pixels) ((uint64_t) (pixels) * o->scale_denominator / o->scale_numerator)
 	r.header.kind = SOPHIA_SF_ALLOCATION_REQUEST;
 	v->transaction = v->allocation_request_id = next_transaction;
 	v->grant_connection_epoch = l->grant_connection_epoch;
 	v->grant_content_epoch = l->grant_content_epoch;
 	v->output_id = o->output_id;
 	v->output_generation = o->output_generation;
-	v->operation = CREATE;
-	v->role = 1;
+	v->operation = operation;
+	v->role = (uint16_t) (surface + 1);
 	v->edge = 1;
-	v->desired_width = o->local_width;
-	v->desired_height = (uint32_t) ((uint64_t) thickness * o->scale_denominator / o->scale_numerator);
-	v->desired_height += !v->desired_height;
+	if (operation == RELEASE) {
+		v->prior_id = sites[surface].allocation_id;
+		v->prior_generation = sites[surface].allocation_generation;
+	} else if (surface == BAR) {
+		v->desired_width = o->local_width;
+		v->desired_height = (uint32_t) LOGICAL(thickness);
+		v->desired_height += !v->desired_height;
+	} else {
+		/* It hangs from the whole height of the bar and starts where the anchor does. */
+		const uint32_t x = wanted.x < bar->pixel_width ? wanted.x : bar->pixel_width - 1;
+		const uint64_t gap = LOGICAL(wanted.gap);
+		v->parent_id = bar->allocation_id;
+		v->parent_generation = bar->allocation_generation;
+		v->parent_presentation_epoch = shown_epoch;
+		v->anchor_x = (int32_t) x;
+		v->anchor_width = 1;
+		v->anchor_height = bar->pixel_height;
+		v->margin_top = (int16_t) (gap < l->max_margin_logical ? gap : l->max_margin_logical);
+		v->desired_width = (uint32_t) LOGICAL(wanted.width);
+		v->desired_width += !v->desired_width;
+		v->desired_height = (uint32_t) LOGICAL(wanted.height);
+		v->desired_height += !v->desired_height;
+	}
+#undef LOGICAL
 	if ((status = send_record(&r)) != 0) return status;
 	asked = *v;
+	if (surface == POPOUT) asked_popout = wanted.id;
 	asked_until = now_ms() + REPLY_MS;
 	next_transaction++;
 	return 0;
 }
 
-static int commit(struct picture* bar) {
+static int commit(struct picture* bar, struct picture* popout) {
 	static struct qs_sophia_target found[MAX_TARGETS];
+	struct picture* const next[SURFACES] = {bar, popout};
 	struct sophia_sft_commit v = {0};
 	struct sophia_sf_candidate* c = &v.candidate;
 	uint64_t ticket;
-	uint32_t count, most = sophia_ss_limits(&session)->max_candidate_targets;
+	uint32_t count, surface, n = 0, most = sophia_ss_limits(&session)->max_candidate_targets;
 	int i, status;
 	if (now_ms() < retry_at) return 0;
 	if (sophia_ss_frame_drained(&panel.stream)) {
@@ -379,47 +477,54 @@ static int commit(struct picture* bar) {
 	}
 	if (!sophia_ss_panel_has_credit(&panel)) return 0;
 	if (most > MAX_TARGETS) most = MAX_TARGETS;
-	count = host.targets(host.self, generation, shown_generation, found, most);
+	count = host.targets(host.self, generation, shown_generation, popout != NULL, found, most);
 	if (count > most) count = most;
-	c->grant_connection_epoch = site.grant_connection_epoch;
-	c->grant_content_epoch = site.grant_content_epoch;
+	c->grant_connection_epoch = sites[BAR].grant_connection_epoch;
+	c->grant_content_epoch = sites[BAR].grant_content_epoch;
 	c->candidate_generation = generation;
-	c->output_id = site.output_id;
-	c->output_generation = site.output_generation;
+	c->output_id = sites[BAR].output_id;
+	c->output_generation = sites[BAR].output_generation;
 	c->facts_generation = outputs.facts_generation;
 	c->pacing_permit = stream;
 	c->interaction_generation = 1;
-	c->surface_count = c->placement_count = 1;
+	c->surface_count = c->placement_count = popout ? 2 : 1;
 	c->target_count = (uint16_t) count;
-	c->surfaces[0] = (struct sophia_sf_content_surface) {site.allocation_id,
-	                                                     site.allocation_generation,
-	                                                     site.scale_generation,
-	                                                     1,
-	                                                     1,
-	                                                     site.margin_top,
-	                                                     site.margin_right,
-	                                                     site.margin_bottom,
-	                                                     site.margin_left,
-	                                                     site.pixel_height,
-	                                                     UINT16_MAX,
-	                                                     site.acknowledged_anchor_x,
-	                                                     site.acknowledged_anchor_y,
-	                                                     site.acknowledged_anchor_width,
-	                                                     site.acknowledged_anchor_height};
-	c->placements[0] = (struct sophia_sf_content_placement) {bar->id, bar->generation, 0, 0, 0};
-	for (i = 0; i < (int) count; i++)
-		c->targets[i] = (struct sophia_sf_content_target) {0,
-		                                                   1,
-		                                                   found[i].id,
-		                                                   1,
-		                                                   1,
-		                                                   found[i].x,
-		                                                   found[i].y,
-		                                                   found[i].width,
-		                                                   found[i].height};
-	for (i = 0; i < 2; i++) {
-		const struct picture* p = &pictures[i];
-		if (p->use == SHOWN && p != bar) {
+	for (surface = 0; surface < c->surface_count; surface++) {
+		const allocation* a = &sites[surface];
+		c->surfaces[surface] = (struct sophia_sf_content_surface) {a->allocation_id,
+		                                                           a->allocation_generation,
+		                                                           a->scale_generation,
+		                                                           (uint16_t) (surface + 1),
+		                                                           1,
+		                                                           a->margin_top,
+		                                                           a->margin_right,
+		                                                           a->margin_bottom,
+		                                                           a->margin_left,
+		                                                           surface == BAR ? a->pixel_height : 0,
+		                                                           surface == BAR ? UINT16_MAX : 0,
+		                                                           a->acknowledged_anchor_x,
+		                                                           a->acknowledged_anchor_y,
+		                                                           a->acknowledged_anchor_width,
+		                                                           a->acknowledged_anchor_height};
+		c->placements[surface] = (struct sophia_sf_content_placement
+		) {next[surface]->id, next[surface]->generation, (uint16_t) surface, 0, 0};
+		for (i = 0; i < (int) count; i++) {
+			if (found[i].surface != surface) continue;
+			c->targets[n] = (struct sophia_sf_content_target) {(uint16_t) surface,
+			                                                   1,
+			                                                   found[i].id,
+			                                                   1,
+			                                                   1,
+			                                                   found[i].x,
+			                                                   found[i].y,
+			                                                   found[i].width,
+			                                                   found[i].height};
+			frame_targets[n++] = found[i];
+		}
+	}
+	for (i = 0; i < SURFACES * 2; i++) {
+		const struct picture* p = &pictures[i / 2][i % 2];
+		if (p->use == SHOWN && p != bar && p != popout) {
 			v.has_retire = 1;
 			v.retire = (struct sophia_sft_retire) {next_transaction + 1, p->id, p->generation};
 		}
@@ -430,45 +535,79 @@ static int commit(struct picture* bar) {
 	if (status) return status;
 	next_transaction += 2;
 	generation++;
-	frame = bar;
-	frame_targets = count;
-	for (i = 0; i < (int) count; i++) frame_ids[i] = found[i].id;
+	frame[BAR] = bar;
+	frame[POPOUT] = popout;
+	frame_count = n;
 	return 0;
 }
 
-/* Paint the bar and lend it. 1 when it must wait. */
-static int draw(void) {
-	const size_t bytes = (size_t) site.pixel_width * site.pixel_height * 4;
-	struct picture* p = find(FREE);
+/* Paint one whole surface and lend it. 1 when it must wait. */
+static int draw(uint32_t surface) {
+	const allocation* a = &sites[surface];
+	const size_t bytes = (size_t) a->pixel_width * a->pixel_height * 4;
+	struct picture* p = find(surface, FREE);
 	uint8_t* pixels;
 	int i;
 	if (now_ms() < retry_at) return 1;
 	for (i = 0; !p && i < 2; i++)
-		if (!pictures[i].id) {
-			p = &pictures[i];
+		if (!pictures[surface][i].id) {
+			p = &pictures[surface][i];
 			p->id = next_picture++;
 		}
 	if (!p) return 1;
-	pixels = sophia_ss_panel_fill(&panel, site.allocation_id, site.allocation_generation, bytes);
+	pixels = sophia_ss_panel_fill(&panel, a->allocation_id, a->allocation_generation, bytes);
 	if (!pixels) return fail("the pixel source was not lent");
-	host.paint(host.self, pixels, site.pixel_width, site.pixel_height);
+	host.paint(host.self, surface, pixels, a->pixel_width, a->pixel_height);
 	if (sophia_ss_panel_offer(&panel, p->id, ++p->generation))
 		return fail("the picture was not offered");
 	p->use = LENT;
+	dirty[surface] = 0;
+	last_drawn = surface;
 	return 0;
 }
 
+/* Give the popout's space back once its pictures are gone, then ask for the
+ * space of the next one. 1 when there is nothing to do yet. */
+static int arrange(void) {
+	const struct sophia_sf_limits* l = sophia_ss_limits(&session);
+	if (asked.operation) return 1;
+	if (granted_popout && !live()) {
+		if (find(POPOUT, LENT) || find(POPOUT, READY) || find(POPOUT, SHOWN) || find(POPOUT, RETIRING))
+			return 1;
+		if (!popout_dismissed) return ask(RELEASE, POPOUT);
+		granted_popout = 0;
+	}
+	if (granted_popout || !wanted.id || !find(BAR, SHOWN)) return 1;
+	if (!wanted.width || !wanted.height || wanted.width > l->max_popout_extent_px
+	    || wanted.height > l->max_popout_extent_px
+	    || (uint64_t) wanted.width * wanted.height * 4 > SOPHIA_PANEL_BYTES)
+	{
+		fprintf(
+		    stderr,
+		    "quickshell-sophia: a popout of %ux%u is not possible\n",
+		    wanted.width,
+		    wanted.height
+		);
+		popout_closed(wanted.id);
+		return 1;
+	}
+	return ask(CREATE, POPOUT);
+}
+
+/* The next step, one at a time. */
 static int advance(void) {
-	struct picture* ready;
-	int status;
+	struct picture *ready, *on_bar, *fresh, *on_popout;
+	uint32_t surface;
+	int i, status;
 	if (asked.operation && now_ms() >= asked_until)
 		return fail("Session did not answer an allocation request");
-	if (!site.allocation_id) return outputs.output_count && !asked.operation ? ask_for_bar() : 0;
+	if (!sites[BAR].allocation_id)
+		return outputs.output_count && !asked.operation ? ask(CREATE, BAR) : 0;
 	if (!bound) {
 		status = sophia_ss_panel_bind(
 		    &session,
 		    &panel,
-		    &site,
+		    &sites[BAR],
 		    outputs.facts_generation,
 		    source,
 		    SOPHIA_PANEL_BYTES
@@ -476,12 +615,48 @@ static int advance(void) {
 		bound = !status;
 		return status ? fail("the bar was not bound") : 0;
 	}
-	if (frame || !sophia_ss_panel_ready(&panel)) return 0;
-	ready = find(READY);
-	if (ready) return commit(ready);
-	if (dirty && (status = draw()) <= 0) {
-		if (!status) dirty = 0;
+	if (frame[BAR] || !sophia_ss_panel_ready(&panel)) return 0;
+	/* The request names the frame that is on screen. Do not replace it now. */
+	if (asked.operation == CREATE) return 0;
+
+	/* A picture for a popout that has gone will never be shown. */
+	fresh = find(POPOUT, READY);
+	if (fresh && !live()) {
+		struct sophia_sf_resource_retire v = {
+		    next_transaction,
+		    sites[BAR].grant_connection_epoch,
+		    sites[BAR].grant_content_epoch,
+		    fresh->id,
+		    fresh->generation
+		};
+		uint64_t ticket;
+		status = sophia_ss_panel_retire(&panel, &v, &ticket);
+		status = took(status, ticket);
+		if (!status) {
+			next_transaction++;
+			fresh->use = RETIRING;
+		}
 		return status;
+	}
+	/* One changed picture in each frame. A closing popout goes first. */
+	ready = find(BAR, READY);
+	on_bar = find(BAR, SHOWN);
+	on_popout = find(POPOUT, SHOWN);
+	if (on_popout && !live() && on_bar) return commit(on_bar, NULL);
+	if (ready) return commit(ready, live() ? on_popout : NULL);
+	if (fresh && on_bar) return commit(on_bar, fresh);
+
+	if ((status = arrange()) <= 0) return status;
+	if (live() && !popout_bound) {
+		if (sophia_ss_panel_popout(&panel, &sites[POPOUT])) return fail("the popout was not bound");
+		popout_bound = 1;
+		return 0;
+	}
+	/* In turn, starting with a popout that has just opened. */
+	surface = live() && (!on_popout || last_drawn == BAR) ? POPOUT : BAR;
+	for (i = 0; i < SURFACES; i++, surface = !surface) {
+		if (!dirty[surface] || (surface == POPOUT && !live())) continue;
+		if ((status = draw(surface)) <= 0) return status;
 	}
 	return 0;
 }
@@ -547,7 +722,11 @@ int qs_sophia_turn(void) {
 	return 0;
 }
 
-void qs_sophia_dirty(void) { dirty = 1; }
+void qs_sophia_dirty(uint32_t surface) { dirty[surface] = 1; }
+
+void qs_sophia_popout(const struct qs_sophia_popout* popout) {
+	wanted = popout ? *popout : (struct qs_sophia_popout) {0};
+}
 
 void qs_sophia_stop(void) {
 	if (!running) return;

@@ -6,6 +6,7 @@
 #include <qlist.h>
 #include <qnamespace.h>
 #include <qobject.h>
+#include <qpointer.h>
 #include <qqml.h>
 #include <qqmlintegration.h>
 #include <qstring.h>
@@ -61,16 +62,23 @@ class HyprlandFocusGrab: public QObject {
 	Q_PROPERTY(QList<QObject*> windows MEMBER mWindows NOTIFY windowsChanged);
 
 public:
-	using QObject::QObject;
+	explicit HyprlandFocusGrab(QObject* parent = nullptr);
 
 signals:
 	void activeChanged();
 	void windowsChanged();
 	void cleared();
 
+private slots:
+	// Sophia ends a popout itself: a press outside, a lock or a launcher. That
+	// is what clears a grab here.
+	void windowClosed();
+	void watchWindows();
+
 private:
 	bool mActive = false;
 	QList<QObject*> mWindows;
+	QList<QPointer<QObject>> watched;
 };
 
 class GlobalShortcut: public QObject {

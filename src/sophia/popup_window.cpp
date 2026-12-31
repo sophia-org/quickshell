@@ -1,0 +1,40 @@
+#include "popup_window.hpp"
+
+#include <qobject.h>
+#include <qquickwindow.h>
+#include <qsize.h>
+
+#include "../window/popupwindow.hpp"
+#include "../window/proxywindow.hpp"
+#include "connection.hpp"
+#include "painter.hpp"
+
+namespace qs::sophia {
+
+SophiaPopupWindow::SophiaPopupWindow(QObject* parent): ProxyPopupWindow(parent) {
+	auto offer = [this] { SophiaConnection::instance()->offer(this); };
+	// clang-format off
+	QObject::connect(&this->painter, &WindowPainter::frame, this, &SophiaPopupWindow::frame);
+	QObject::connect(this, &ProxyWindowBase::backerVisibilityChanged, this, offer);
+	QObject::connect(this, &ProxyWindowBase::implicitWidthChanged, this, offer);
+	QObject::connect(this, &ProxyWindowBase::implicitHeightChanged, this, offer);
+	// clang-format on
+	QObject::connect(this, &QObject::destroyed, SophiaConnection::instance(), [] {
+		SophiaConnection::instance()->offer(static_cast<SophiaPopupWindow*>(nullptr));
+	});
+}
+
+ProxiedWindow* SophiaPopupWindow::createQQuickWindow() {
+	return new ProxiedWindow(this, &this->painter.control);
+}
+
+void SophiaPopupWindow::setGrantedSize(QSize size) {
+	if (auto* window = this->backingWindow()) window->resize(size);
+	this->painter.resend();
+}
+
+void SophiaPopupWindow::dismiss() {
+	if (this->isVisibleDirect()) this->backingWindow()->setVisible(false);
+}
+
+} // namespace qs::sophia
