@@ -9,6 +9,7 @@
 #include <qimage.h>
 #include <qlogging.h>
 #include <qobject.h>
+#include <qqmlengine.h>
 #include <qquickitem.h>
 #include <qquickwindow.h>
 #include <qrect.h>
@@ -150,18 +151,16 @@ void SophiaConnection::choose() {
 	};
 
 	this->offered.removeIf([](const auto& panel) { return panel == nullptr; });
+	SophiaPanelWindow* next = qualifies(this->bar) ? this->bar.data() : nullptr;
 	for (const auto& panel: this->offered) {
-		if (panel->isVisibleDirect() && !qualifies(panel)) panel->warnNotShown();
+		if (next == nullptr && qualifies(panel)) next = panel;
 	}
-	if (qualifies(this->bar)) return;
-
-	SophiaPanelWindow* next = nullptr;
 	for (const auto& panel: this->offered) {
-		if (qualifies(panel)) {
-			next = panel;
-			break;
-		}
+		if (!panel->isVisibleDirect() || panel == next) continue;
+		// On a reload the new bar waits for the old engine's to go.
+		if (!qualifies(panel) || qmlEngine(panel.data()) == qmlEngine(next)) panel->warnNotShown();
 	}
+	if (next != nullptr && next == this->bar) return;
 
 	if (this->bar != nullptr) {
 		QObject::disconnect(this->bar, &SophiaPanelWindow::frame, this, nullptr);

@@ -56,7 +56,7 @@ void SophiaPanelWindow::setShown(bool shown) { this->painter.setEnabled(shown); 
 
 void SophiaPanelWindow::warnNotShown() {
 	if (std::exchange(this->warned, true)) return;
-	qmlWarning(this) << "Sophia shows a panel only if it is a strip that reserves the top edge. Use a "
+	qmlWarning(this) << "Sophia shows only one panel, the first strip that reserves the top edge. Use a "
 	                    "PopupWindow on the bar instead.";
 }
 

@@ -20,6 +20,8 @@ SophiaPopupWindow::SophiaPopupWindow(QObject* parent): ProxyPopupWindow(parent) 
 	QObject::connect(this, &ProxyWindowBase::implicitWidthChanged, this, offer);
 	QObject::connect(this, &ProxyWindowBase::implicitHeightChanged, this, offer);
 	QObject::connect(this->anchor(), &PopupAnchor::windowRectChanged, this, offer);
+	QObject::connect(this->anchor(), &PopupAnchor::itemChanged, this, offer);
+	QObject::connect(this->anchor(), &PopupAnchor::marginsChanged, this, offer);
 	QObject::connect(this->anchor(), &PopupAnchor::edgesChanged, this, offer);
 	QObject::connect(this->anchor(), &PopupAnchor::gravityChanged, this, offer);
 	// clang-format on

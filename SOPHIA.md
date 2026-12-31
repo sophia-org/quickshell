@@ -137,7 +137,7 @@ instead. The flake lock was not changed.
 
 ## Results retained on 2026-12-31
 
-**Workspaces, not yet run in a Session.** The bar's connection already carries
+**Workspaces.** They ran in a Session guest on 2026-12-31. The bar's connection already carries
 them: `Quickshell.Services.Sophia` has `SophiaWorkspaces.workspaces`, each with
 `name`, `active`, `occupied` and `urgent`. Sophia changes workspace only for a
 click that the user made on that workspace's own target, so there is no
@@ -147,12 +147,13 @@ widget with one press handler, and no item sees the click. The wheel does
 nothing: it needs a permission that the bar does not have.
 
 **A panel that Sophia cannot show.** Sophia gives the bar one strip that
-reserves the top edge. Every other `PanelWindow` is shown nowhere. Under Session
-the adapter says so once for each and does not draw it. The window and its items
+reserves the top edge. Every other `PanelWindow`, a second such strip too, is
+shown nowhere. Under Session the adapter says so once for each and does not draw
+it. The window and its items
 still exist, because the shell's own QML makes them.
 
-**A popup as the bar's popout, not yet run in a Session.** `PopupWindow`
-anchored to the bar is shown as Sophia's one popout. The newest popup closes
+**A popup as the bar's popout.** It ran in a Session guest on 2026-12-31.
+`PopupWindow` anchored to the bar is shown as Sophia's one popout. The newest popup closes
 the one before it. Sophia opens a popout below the bar and keeps it on the
 output, so only the anchor's left edge and the gap below the bar are used. It
 is at most 1,024 pixels a side and 4 MiB, and its size and place are

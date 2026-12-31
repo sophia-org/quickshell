@@ -486,6 +486,29 @@ void TestSophiaBar::movedPopupOpensAgain() { // NOLINT
 	QCOMPARE(session.open, id + 1);
 }
 
+void TestSophiaBar::popupFollowsItsAnchorItem() { // NOLINT
+	auto panel = topBar();
+	auto* first = addButton(*panel, 100, "#00ff00");
+	auto* second = addButton(*panel, 300, "#0000ff");
+	auto popup = popupAt(*panel, 0, "#ff0000");
+	popup->anchor()->setRect(Box(0, 0, 1, 1));
+	popup->anchor()->setItem(first);
+	popup->setVisible(true);
+	QTRY_COMPARE(popoutAt(15), QColor(255, 0, 0));
+	QCOMPARE(session.wanted.x, 100);
+	const auto id = session.open;
+
+	popup->anchor()->setItem(second);
+	QTRY_VERIFY(session.open == id + 1 && popoutAt(15) == QColor(255, 0, 0));
+	QCOMPARE(session.wanted.x, 300);
+
+	// Margins that leave the anchor's own rectangle as it last was in the window.
+	popup->anchor()->setMargins(Margins {.left = 300, .right = -300});
+	QTRY_VERIFY(session.open == id + 2 && popoutAt(15) == QColor(255, 0, 0));
+	QCOMPARE(session.wanted.x, 600);
+	QVERIFY(popup->isVisible());
+}
+
 void TestSophiaBar::emptyPopupWaitsForItsSize() { // NOLINT
 	auto panel = topBar();
 	auto popup = popupAt(*panel, 100, "#ff0000", QSize(200, 0));
@@ -594,7 +617,7 @@ void TestSophiaBar::otherPanelsAreNotDrawn() { // NOLINT
 	const auto frames = QSignalSpy(&panel, &SophiaPanelWindow::frame);
 	panel.reload(nullptr);
 
-	const auto warning = QRegularExpression("only if it is a strip");
+	const auto warning = QRegularExpression("shows only one panel");
 	QTest::ignoreMessage(QtWarningMsg, warning);
 	panel.setVisible(true);
 	settle();
@@ -618,11 +641,29 @@ void TestSophiaBar::otherPanelsAreNotDrawn() { // NOLINT
 	panel.setExclusionMode(ExclusionMode::Auto);
 	QTRY_COMPARE(shownAt(55), QColor(0, 255, 0));
 	QVERIFY(frames.count() > 0);
+	// Now it is the second strip, and says so.
+	QTest::ignoreMessage(QtWarningMsg, warning);
 	bar->setVisible(true);
 	addButton(*bar, 300, "#0000ff");
 	settle();
 	QCOMPARE(before.count(), 0);
 	QCOMPARE(shownAt(55), QColor(0, 255, 0));
+}
+
+void TestSophiaBar::reloadedBarDoesNotWarn() { // NOLINT
+	QTest::failOnWarning(QRegularExpression("shows only one panel"));
+	auto engines = std::array<QQmlEngine, 2>();
+	auto old = topBar();
+	QQmlEngine::setContextForObject(old.get(), engines[0].rootContext());
+	addButton(*old, 10, "#ff0000");
+	QTRY_COMPARE(shownAt(15), QColor(255, 0, 0));
+
+	auto panel = topBar(old.get());
+	QQmlEngine::setContextForObject(panel.get(), engines[1].rootContext());
+	addButton(*panel, 100, "#00ff00");
+	settle();
+	old.reset();
+	QTRY_COMPARE(shownAt(105), QColor(0, 255, 0));
 }
 
 QTEST_MAIN(TestSophiaBar);
