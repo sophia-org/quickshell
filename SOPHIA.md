@@ -2,45 +2,49 @@
 
 This fork is a reference consumer for developing Sophia's generic native shell
 protocol. It currently contains upstream Quickshell plus preparation notes and
-a downstream crash-report destination. **No Sophia backend or native content
-capability is implemented.** X11 remains Sophia's application priority.
+a downstream crash-report destination. **No Sophia backend is implemented
+yet.** The plan below starts one.
 
 ## Protocol ownership
 
-Sophia defines `sophia_shell_v1`; Quickshell implements an adapter to it. Qt/QML
-classes, rendering integration, configuration and widget behavior stay here.
-Sophia must have no Quickshell or Qt dependency, and another language or native
-toolkit must be able to implement the same contract from its published wire
-specification. Narthex remains the independent descriptor shell. Noctalia's
-native implementation remains another source of requirements.
+Sophia defines the shell role and its file contracts. Quickshell implements an
+adapter to them. Qt and QML classes, rendering, configuration and widget
+behaviour stay here. Sophia has no Quickshell or Qt dependency, and nothing
+specific to this fork goes into the Sophia tree. Another toolkit can
+implement the same contract from the published wire specification.
 
-The canonical documents live in
-[sophia-stack](https://github.com/sophia-org/sophia-stack):
+The adapter links the installed
+[C SDK](https://github.com/sophia-org/sophia-desktop-sdk-c) through its public
+headers. The SDK is the 9P client: it carries the record codecs, the pixel
+source mapping and the loan and credit handling. The adapter does not write
+them again.
 
-- [Building on Sophia](https://github.com/sophia-org/sophia-stack/blob/master/docs/building-on-sophia.md)
-  explains role ownership and frontend/toolkit independence.
-- [Shell direction](https://github.com/sophia-org/sophia-stack/blob/master/docs/sophia-shell-v1-direction.md)
-  distinguishes descriptor revisions 1/2 from future content capabilities.
-- [Reference-client audit](https://github.com/sophia-org/sophia-stack/blob/master/docs/shell-reference-client-audit.md)
-  owns the generic panel/popout requirements and prototype acceptance gates.
-- [Common wire contract](https://github.com/sophia-org/sophia-stack/blob/master/docs/sophia-policy-ipc.md)
-  owns framing, negotiation, epochs, outcomes, and recovery.
+The contracts it follows, in the [Sophia repository](https://github.com/sophia-org/sophia):
 
-During preparation, local edits to those documents are reviewable in the
-Sophia checkout before their publication. This file records the adapter's
-work; it does not duplicate or override the contract.
+- [Building on Sophia](https://github.com/sophia-org/sophia/blob/master/docs/building-on-sophia.md) for role ownership.
+- [Shell files](https://github.com/sophia-org/sophia/blob/master/docs/sophia-shell-files.md) and the
+  [pull profile](https://github.com/sophia-org/sophia/blob/master/docs/sophia-shell-pull-v1.md): a bar with one popout,
+  drawn by the client into a sealed memory source. Shell revision 19.
+- [Shell revision 20](https://github.com/sophia-org/sophia/blob/master/docs/sophia-shell-r20.md), a draft that no host
+  offers yet: hover, press, drag and steps by target, and a click-through
+  overlay.
+- The decisions on [one transient owner](https://github.com/sophia-org/sophia/blob/master/docs/notes/decisions/p7n4xw9c-let-one-component-at-a-time-hold-interactive-transients.md),
+  [keys in a popout](https://github.com/sophia-org/sophia/blob/master/docs/notes/decisions/207bij6b-let-a-popout-hold-the-keys-while-the-user-types-in-it.md),
+  [named openings](https://github.com/sophia-org/sophia/blob/master/docs/notes/decisions/ei8cndcv-let-a-key-or-a-granted-caller-ask-a-component-for-a-named-opening.md)
+  and the shared theme, which have no contract yet or no host.
 
-Engine owns physical target selection, authoritative geometry, frame pacing,
-composition and presentation. The blind WM owns spatial policy. A future
-content shell rasterizes its own widgets and consumes only explicitly granted
-shell events. It cannot read other clients' pixels or gain WM authority.
+Engine owns input, geometry, frame pacing, composition and presentation. The
+blind WM owns spatial policy. A shell component draws its own widgets and
+receives only what its grants allow. It cannot read other clients' pixels,
+learn pointer coordinates or gain WM authority.
 
 ## Repository workflow
 
 - `origin`: `git@github.com:sophia-org/quickshell.git`.
 - `upstream`: `https://git.outfoxxed.me/quickshell/quickshell.git`.
 - `master` retains upstream history; downstream work uses `sophia`.
-- Audited base: `2d3b3e9c70ef380dff751b61d334dc88df016c29`.
+- Audited bases: `2d3b3e9c70ef380dff751b61d334dc88df016c29` (2026-09-05),
+  `9b0f339b19057f4731bf3b48293307d7ef241671` (2026-12-31).
 
 Fetch canonical upstream and review its changes before merging `upstream/master`
 into `sophia`. Record each adopted base and rerun the build/tests. Keep adapter
@@ -49,33 +53,46 @@ licenses, attribution and contribution instructions. Any upstream submission
 follows that project's human-submission policy; creating this fork submits no
 upstream change.
 
-## First adapter experiment
+## The adapter
 
-The later, separately admitted prototype is one panel and an anchored popout.
-A button opens/closes the popout; a control changes only its own visual state.
-An independent C client must exercise the same generic content and interaction
-contract without Sophia or toolkit libraries.
+One module, `src/sophia/`, beside `src/wayland/` and `src/x11/`. It is not a
+Qt platform plugin. Qt runs on its stock `offscreen` platform, and the module
+registers `PanelWindow` when an environment variable says that Sophia started
+the process.
 
-The audit identifies two adapter seams: native shell IPC and Qt window/render
-lifecycle. `ProxyWindowBase` currently creates native `QQuickWindow` backing
-objects; the X11 panel module alone does not abstract this away. Examine screen
-models, exposure, geometry, scale, input masks, popup parenting, local focus,
-QML generation replacement and scenegraph teardown together.
+**First milestone:** one QML bar and one popout on a disposable Sophia
+desktop, opened and dismissed by clicks.
 
-Use [QQuickRenderControl](https://doc.qt.io/qt-6/qquickrendercontrol.html) as the
-candidate for a bounded offscreen-rendering probe. Device initialization without
-an X11/Wayland connection, content transfer, resource retirement and Engine-paced
-updates still require evidence. A full Qt QPA plugin is outside preparation.
-Cached client textures are the initial generic transport direction; FD/DMA-BUF
-transfer needs measured necessity and a separately specified lifecycle.
+Steps, each ending in signed commits pushed to `origin/sophia`:
 
-Existing X11 functionality is useful compatibility coverage. Passing an X11
-panel smoke or offscreen Qt tests does not prove a native Sophia backend,
-GPU content transport, or physical presentation/input correctness.
+1. **Offscreen render probe, no Sophia connection.** `ProxyWindowBase`
+   assumes a natively shown `QQuickWindow`, and exposure, polish and popup
+   display depend on visibility. Give `ProxiedWindow` a constructor that takes
+   a `QQuickRenderControl`, drive polish, sync and render with the software
+   backend into a `QImage`, and check the incubation controller, which follows
+   the render loop that a render control bypasses. Exit: a test renders a known
+   panel under `QT_QPA_PLATFORM=offscreen` and compares pixels.
+2. **Bind the SDK and show the bar.** Waits for the C SDK to publish the pull
+   profile for its ordinary session. One output, as the profile requires.
+3. **Targets and clicks.** Sophia reports that a target was activated and
+   never a position. Declare a target for each visible, enabled item that
+   accepts mouse buttons, at most 64, and turn an activation into a press and
+   release at the item's centre.
+4. **The popout.** A `PopupPositioner` turns the anchor into a popout
+   allocation request, and a dismissal hides the popup.
+5. **Run it** on a private display with a build of Sophia from its checkout.
+
+What a bar cannot do until Sophia's side exists: hover styling and sliders
+(revision 20), text fields and key-opened popouts (the two decisions above),
+a second output, and GPU rendering.
+
+A passing offscreen test or an injected click proves the software path. It
+proves nothing about a physical display, pointer or keyboard.
 
 ## Build baseline on Void Linux
 
-The native build uses GCC 14.2.1 and Qt Core/Quick/ShaderTools 6.11.1. Follow
+The native build used GCC 14.2.1 and Qt Core/Quick/ShaderTools 6.11.1 in
+September and Qt 6.11.2 in December. Follow
 [BUILD.md](BUILD.md) for dependencies and rebuild when Qt changes: Quickshell
 uses private Qt APIs. Void's
 [package recipe](https://github.com/void-linux/void-packages/blob/master/srcpkgs/quickshell/template)
@@ -104,6 +121,18 @@ The first Nix attempt on this host stopped before configuration because
 `/var/nix/daemon-socket/socket` was absent; the operator supplied Void packages
 instead. The flake lock was not changed.
 
+## Results retained on 2026-12-31
+
+Base: upstream `9b0f339b19057f4731bf3b48293307d7ef241671` merged into `sophia`.
+Qt 6.11.2.
+
+- Native Debug build with tests enabled: passed.
+- Qt offscreen and software CTest: **8 of 9 suites passed**, as on the
+  September base. `TestPopupWindow::moveWithParent` still fails at
+  `src/window/test/popupwindow.cpp:115`: actual x = 12, expected x = 20. Its
+  cause is not established. Step 4 above characterizes it first.
+- Log: `build/sophia-baseline/a0-2026-12-31.log`, a build artifact.
+
 ## Results retained on 2026-09-05
 
 - Native Debug build with tests enabled: passed all 1,361 initial build steps.
@@ -121,7 +150,3 @@ instead. The flake lock was not changed.
 - Local build log: `build/sophia-baseline/build.log`; complete test log:
   `build/sophia-baseline/Testing/Temporary/LastTest.log`. These are build
   artifacts, not checked-in claims of native shell conformance.
-
-The next preparation follow-up is to characterize popup movement with an
-isolated display backend before reusing native-window behavior in the adapter.
-Broader content implementation follows Sophia's explicit roadmap admission.
