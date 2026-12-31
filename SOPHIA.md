@@ -264,13 +264,13 @@ no limit event (`quickshell-konche-guest-20261231`, runs 110427 and 110615).
 
 Children. A shell that starts many programs at once can pass the task limit
 for a moment, which is enough for Session to fail its cleanup. Setting
-Session signs in only the process that it started, so the bar must be process 1
-of its sandbox and cannot run under a shell. It collects the children that
-detached and stopped commands leave behind.
-
 `QS_MAX_PROCESSES` bounds how many children of `Process` run together; the
 rest wait their turn. With a bound of two, the guest's bar peaked at 14 tasks
 on 4 and on 16 processors (runs 111358 onward).
+
+Session signs in only the process that it started, so the bar must be process 1
+of its sandbox and cannot run under a shell. It collects the children that
+detached and stopped commands leave behind.
 
 Nix. `nix build .#sophia` builds this variant with no Wayland, X11, Hyprland
 or I3, against the C SDK revision that the flake names.
