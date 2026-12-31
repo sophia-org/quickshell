@@ -17,6 +17,7 @@
 #include <qtenvironmentvariables.h>
 #include <qtimer.h>
 #include <qtypes.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "../core/generation.hpp"
@@ -38,10 +39,41 @@ SophiaConnection::SophiaConnection() {
 	QObject::connect(&this->timer, &QTimer::timeout, this, &SophiaConnection::turn);
 }
 
+namespace {
+
+// In Sophia's sandbox the bar is process 1, and Session signs in no other
+// process. Process 1 adopts what detached and stopped commands leave behind,
+// and each counts as a task until it is collected.
+void collectOrphans(QObject* parent) {
+	if (getpid() != 1) return;
+	auto* timer = new QTimer(parent);
+	timer->setInterval(1000);
+	QObject::connect(timer, &QTimer::timeout, timer, [timer, last = pid_t(0)]() mutable {
+		siginfo_t info = {};
+		(void) waitid(P_ALL, 0, &info, WEXITED | WNOHANG | WNOWAIT);
+		// QProcess collects its own as soon as the event loop turns, and it has
+		// turned since the last look. So one seen twice belongs to nobody.
+		// shortcut: Quickshell's PAM service waits for its child itself; collect
+		// by process id when a Sophia component uses it.
+		if (info.si_pid != 0 && info.si_pid == last) {
+			(void) waitpid(last, nullptr, WNOHANG);
+			last = 0;
+			timer->start(0);
+			return;
+		}
+		last = info.si_pid;
+		timer->start(last != 0 ? 50 : 1000);
+	});
+	timer->start();
+}
+
+} // namespace
+
 void SophiaConnection::prepare() {
 	// Session's launcher supplies this. Without it there is nothing to sign in to.
 	if (!qEnvironmentVariableIsSet("SOPHIA_LAUNCH_AUTH_FD")) return;
 	qs_sophia_private();
+	collectOrphans(instance());
 
 	// Session asks a component to stop with SIGTERM and expects a clean exit.
 	static int stopPipe[2] = {-1, -1}; // NOLINT
