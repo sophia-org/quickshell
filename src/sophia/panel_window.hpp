@@ -31,6 +31,9 @@ public:
 	// supplies one, the Qt screen's size is used.
 	void setOutputSize(QSize size);
 
+	// The pixels Sophia granted this panel. They override its own size.
+	void setGrantedSize(QSize size);
+
 	// The edge the panel sits on, from its anchors. Top when they do not say.
 	[[nodiscard]] Qt::Edge edge() const;
 
@@ -67,6 +70,7 @@ private:
 
 	QQuickRenderControl control;
 	QSize outputSize;
+	QSize grantedSize;
 	bool renderPending = false;
 	QImage lastFrame;
 

@@ -14,6 +14,7 @@
 
 #include "../window/panelinterface.hpp"
 #include "../window/proxywindow.hpp"
+#include "connection.hpp"
 
 namespace qs::sophia {
 
@@ -24,6 +25,9 @@ SophiaPanelWindow::SophiaPanelWindow(QObject* parent): ProxyWindowBase(parent) {
 	QObject::connect(this, &SophiaPanelWindow::anchorsChanged, this, &SophiaPanelWindow::updateDimensions);
 	QObject::connect(this, &SophiaPanelWindow::marginsChanged, this, &SophiaPanelWindow::updateDimensions);
 	QObject::connect(this, &ProxyWindowBase::backerVisibilityChanged, this, &SophiaPanelWindow::scheduleRender);
+	QObject::connect(this, &ProxyWindowBase::backerVisibilityChanged, this, [this] { SophiaConnection::instance()->offer(this); });
+	QObject::connect(this, &SophiaPanelWindow::exclusionModeChanged, this, [this] { SophiaConnection::instance()->offer(this); });
+	QObject::connect(this, &SophiaPanelWindow::anchorsChanged, this, [this] { SophiaConnection::instance()->offer(this); });
 	// clang-format on
 }
 
@@ -41,6 +45,11 @@ void SophiaPanelWindow::trySetHeight(qint32 /*implicitHeight*/) { this->updateDi
 
 void SophiaPanelWindow::setOutputSize(QSize size) {
 	this->outputSize = size;
+	this->updateDimensions();
+}
+
+void SophiaPanelWindow::setGrantedSize(QSize size) {
+	this->grantedSize = size;
 	this->updateDimensions();
 }
 
@@ -67,6 +76,8 @@ void SophiaPanelWindow::updateDimensions() {
 	// An axis anchored at both ends spans the output, less the margins.
 	if (anchors.horizontalConstraint()) size.setWidth(output.width() - margins.left - margins.right);
 	if (anchors.verticalConstraint()) size.setHeight(output.height() - margins.top - margins.bottom);
+
+	if (this->grantedSize.isValid()) size = this->grantedSize;
 
 	if (size.isValid() && size != this->window->size()) {
 		this->window->resize(size);

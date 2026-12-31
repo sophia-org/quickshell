@@ -45,7 +45,10 @@ QList<Target> collectTargets(QQuickWindow* window, qsizetype max) {
 }
 
 void activate(QQuickWindow* window, QQuickItem* item) {
-	auto pos = item->mapToScene(item->boundingRect().center());
+	activateAt(window, item->mapToScene(item->boundingRect().center()));
+}
+
+void activateAt(QQuickWindow* window, QPointF pos) {
 	sendButton(window, QEvent::MouseButtonPress, pos, Qt::LeftButton);
 	sendButton(window, QEvent::MouseButtonRelease, pos, Qt::NoButton);
 }

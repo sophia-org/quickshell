@@ -23,5 +23,7 @@ struct Target {
 
 // Deliver a left click at the centre of the item, as an activation.
 void activate(QQuickWindow* window, QQuickItem* item);
+// The same at a point of the window.
+void activateAt(QQuickWindow* window, QPointF pos);
 
 } // namespace qs::sophia

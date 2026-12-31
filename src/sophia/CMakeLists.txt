@@ -1,7 +1,13 @@
+# The C SDK: github.com/sophia-org/sophia-desktop-sdk-c, installed.
+pkg_check_modules(sophia-desktop REQUIRED IMPORTED_TARGET sophia-desktop)
+
 qt_add_library(quickshell-sophia STATIC
 	targets.cpp
 	panel_window.cpp
+	connection.cpp
+	session.c
 )
+target_link_libraries(quickshell-sophia PRIVATE PkgConfig::sophia-desktop)
 
 add_library(quickshell-sophia-init OBJECT init.cpp)
 

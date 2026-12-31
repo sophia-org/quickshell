@@ -137,6 +137,39 @@ instead. The flake lock was not changed.
 
 ## Results retained on 2026-12-31
 
+**A bar on a running Sophia.** The module links the installed C SDK
+(`sophia-desktop` through pkg-config) and, when Session's launcher has
+supplied its descriptors, signs in as the bar on the protected pull path.
+`session.c` follows the SDK's own panel example without the popout. The
+first visible panel that reserves space and is anchored as a strip along one
+edge becomes the bar. Its picture is copied into the lent source at the
+granted size, its clickable items go out as targets and a click comes back as
+a press and release at the centre of the target's rectangle. Sophia refuses
+overlapping targets and Qt's items nest, so the item on top keeps its whole
+rectangle and one beneath keeps what is left of its own. On SIGTERM the
+session closes and Quickshell leaves by its own quit path with status 0.
+
+In a KVM guest, with Session built for the popout profile, Quickshell loaded
+Konche's copy of Omarchy's shell as the `bar` component. Session logged
+revision 19 with capabilities `0x30040783`, granted 1280 by 26, and the
+guest's screen showed the workspace numbers, the day and time and the
+widget slots. An injected click was accepted as target 5. Logout ended with
+`exit=success` and `desktop exit=0`. The evidence is in
+`~/.local/state/sophia/development-evidence/quickshell-konche-guest-20261231`.
+
+What that run needed, and what it does not show. Omarchy's bar takes its
+list of widgets from `shell/services/scan-plugins`, a Perl script: without
+Perl the bar is transparent and empty. The component sees a private `/tmp`
+in which the home directory that Session names may be absent, so the wrapper
+makes one. Fonts had to be supplied with `FONTCONFIG_FILE`; the icon font
+was not there, so the icons drew as boxes. The run had one output at scale 1,
+no popout, no hover and no keys. Nothing checked what the click did inside
+the shell. Injected input proves the software path only.
+
+The order in which C evaluates a call's arguments is unspecified. Passing
+`sophia_ss_panel_open(..., &ticket)` and `ticket` to one call, as the SDK's
+example does, read the ticket before it was written in this build.
+
 **A build without Wayland or X11.** Configured with `-DWAYLAND=OFF -DX11=OFF
 -DI3=OFF -DSOPHIA=ON` in `build/sophia-portable`, Quickshell builds and its
 12 suites pass offscreen. In such a build the Sophia module supplies small
