@@ -337,6 +337,11 @@ static int allocated(const allocation* a) {
 	return 0;
 }
 
+/* Equality, because < and > between the two rows are not defined in C. */
+static int is_popout(const struct picture* p) {
+	return p == &pictures[POPOUT][0] || p == &pictures[POPOUT][1];
+}
+
 /* Session said no. Wait before trying again, unless what it stopped was a popout
  * that is on its way out: the bar goes on without it at once. */
 static void refused_picture(int of_popout) {
@@ -390,8 +395,8 @@ static int event(const struct sophia_sf_record* e) {
 		}
 		fprintf(stderr, "quickshell-sophia: picture cancelled reason %u\n", v->reason);
 		p->use = FREE;
-		dirty[p >= pictures[POPOUT] ? POPOUT : BAR] = 1;
-		refused_picture(p >= pictures[POPOUT]);
+		dirty[is_popout(p) ? POPOUT : BAR] = 1;
+		refused_picture(is_popout(p));
 		return 0;
 	}
 	case SOPHIA_SF_RESOURCE_RELEASED:

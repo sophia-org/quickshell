@@ -492,6 +492,9 @@ static void cancel_picture(const struct picture* p) {
 }
 
 static void taken_away(void) {
+	CHECK(!is_popout(&pictures[BAR][0]) && !is_popout(&pictures[BAR][1]));
+	CHECK(is_popout(&pictures[POPOUT][0]) && is_popout(&pictures[POPOUT][1]));
+
 	/* While shown, as by a lock. */
 	want(8);
 	settle(1);
@@ -537,6 +540,21 @@ static void taken_away(void) {
 	cancel_picture(find(POPOUT, LENT));
 	settle(1);
 	CHECK(seen.closed == 20);
+	still_works();
+
+	/* The bar's own picture: only the bar is painted again, after a wait. */
+	fake.hold_pictures = 1;
+	qs_sophia_dirty(BAR);
+	settle(1);
+	CHECK(find(BAR, LENT) != NULL && !find(POPOUT, LENT));
+	fake.hold_pictures = 0;
+	const int popout_dirty = dirty[POPOUT];
+	cancel_picture(find(BAR, LENT));
+	CHECK(!deliver());
+	CHECK(dirty[BAR] && dirty[POPOUT] == popout_dirty && retry_at > now_ms());
+	retry_at = 0;
+	settle(1);
+	CHECK(!dirty[BAR] && find(BAR, SHOWN) != NULL);
 	still_works();
 
 	/* A popout that stays waits like the bar. */
