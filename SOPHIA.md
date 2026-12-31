@@ -261,3 +261,9 @@ Qt's default pool the bar reached that task limit on 4 processors, and Session
 then failed its cleanup at logout. The plugin caps the pool at two threads.
 In the guest with 16 processors the bar peaked at 20 tasks and 79 MiB, with
 no limit event (`quickshell-konche-guest-20261231`, runs 110427 and 110615).
+
+Children. A shell that starts many programs at once can pass the task limit
+for a moment, which is enough for Session to fail its cleanup. Setting
+`QS_MAX_PROCESSES` bounds how many children of `Process` run together; the
+rest wait their turn. With a bound of two, the guest's bar peaked at 14 tasks
+on 4 and on 16 processors (runs 111358 onward).

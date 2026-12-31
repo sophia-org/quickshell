@@ -7,8 +7,10 @@
 #include <qlist.h>
 #include <qlogging.h>
 #include <qobject.h>
+#include <qpointer.h>
 #include <qprocess.h>
 #include <qqmlinfo.h>
+#include <qtenvironmentvariables.h>
 #include <qtmetamacros.h>
 #include <qtypes.h>
 #include <qvariant.h>
@@ -18,6 +20,14 @@
 #include "../core/reload.hpp"
 #include "datastream.hpp"
 #include "processcore.hpp"
+
+namespace {
+// QS_MAX_PROCESSES bounds how many children run at once, for a host that
+// limits tasks. Unset or 0 means no bound.
+const int MAX_ACTIVE = qEnvironmentVariableIntValue("QS_MAX_PROCESSES"); // NOLINT
+int active = 0; // NOLINT
+QList<QPointer<Process>> waiting; // NOLINT
+} // namespace
 
 Process::Process(QObject* parent): PostReloadHook(parent) {
 	QObject::connect(
@@ -182,6 +192,11 @@ void Process::startProcessIfReady() {
 	    || this->mCommand.isEmpty())
 		return;
 
+	if (MAX_ACTIVE > 0 && active >= MAX_ACTIVE) {
+		if (!waiting.contains(this)) waiting.append(this);
+		return;
+	}
+
 	this->targetRunning = false;
 
 	auto& cmd = this->mCommand.first();
@@ -196,6 +211,16 @@ void Process::startProcessIfReady() {
 	auto args = this->mCommand.sliced(1);
 
 	this->process = new QProcess(this);
+
+	// Every path ends with the QProcess deleted, so that is where a place frees.
+	active++;
+	QObject::connect(this->process, &QObject::destroyed, [] {
+		active--;
+		while (!waiting.isEmpty() && active < MAX_ACTIVE) {
+			auto next = waiting.takeFirst();
+			if (next) next->startProcessIfReady();
+		}
+	});
 
 	// clang-format off
 	QObject::connect(this->process, &QProcess::started, this, &Process::onStarted);
