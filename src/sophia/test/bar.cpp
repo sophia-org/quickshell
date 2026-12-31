@@ -59,6 +59,9 @@ struct {
 	bool popoutDirty = false;
 	QImage popout;
 	QList<quint64> opened;
+
+	// What Sophia lets a target follow.
+	quint32 pointer = 0;
 } session; // NOLINT
 
 } // namespace
@@ -66,6 +69,7 @@ struct {
 extern "C" {
 short qs_sophia_events() { return 0; }
 int qs_sophia_timeout() { return 5; }
+uint32_t qs_sophia_pointer() { return session.pointer; }
 void qs_sophia_dirty(uint32_t surface) {
 	(surface == QS_SOPHIA_POPOUT ? session.popoutDirty : session.dirty) = true;
 }
@@ -598,6 +602,76 @@ void TestSophiaBar::workspacesHaveTheirOwnTargets() { // NOLINT
 	QCOMPARE(item->property("text").toString(), "");
 	QTRY_COMPARE(session.targets.size(), 1);
 	delete item;
+}
+
+void TestSophiaBar::pointerAreaFollowsDragsAndSteps() { // NOLINT
+	qml_register_types_Quickshell_Services_Sophia();
+	auto panel = topBar();
+	auto engine = QQmlEngine();
+	auto component = QQmlComponent(&engine);
+	component.setData(
+	    "import QtQuick\nimport Quickshell.Services.Sophia\nItem {\n"
+	    "property int clicks: 0; property string log; width: 200; height: 20\n"
+	    "MouseArea { width: 300; height: 20; onClicked: parent.clicks++ }\n"
+	    "Rectangle { width: 150; height: 20; clip: true; color: area.available ? 'red' : 'blue'\n"
+	    "SophiaPointerArea { id: area; x: 50; width: 200; height: 20; dragX: true; stepsVertical: true\n"
+	    "onPressedChanged: parent.parent.log += pressed ? 'P ' : 'p '\n"
+	    "onMoved: (x, y) => parent.parent.log += x + ',' + y + ' '\n"
+	    "onReleased: cancelled => parent.parent.log += cancelled ? 'cancel ' : 'end '\n"
+	    "onStepped: (v, h) => parent.parent.log += 'step' + v + ' ' } } }",
+	    QUrl()
+	);
+	auto* item = qobject_cast<QQuickItem*>(component.create());
+	QVERIFY2(item != nullptr, qPrintable(component.errorString()));
+	item->setParent(panel->contentItem());
+	item->setParentItem(panel->contentItem());
+
+	// Without the right to it the area is nothing, and the clicks go beneath.
+	QTRY_COMPARE(shownAt(10), QColor("blue"));
+	QCOMPARE(session.targets.size(), 1);
+	click(idAt(0));
+	QCOMPARE(item->property("clicks").toInt(), 1);
+
+	session.pointer = QS_SOPHIA_STEPS_VERTICAL;
+	settle();
+	QCOMPARE(shownAt(10), QColor("blue"));
+	session.pointer |= QS_SOPHIA_DRAG_X;
+	QTRY_COMPARE(shownAt(10), QColor("red"));
+	const auto id = idAt(50);
+	auto it = std::ranges::find(session.targets, id, &qs_sophia_target::id);
+	QVERIFY(id != 0 && it != session.targets.end());
+	QCOMPARE(it->width, 100U);
+	QCOMPARE(it->pointer, quint32(QS_SOPHIA_DRAG_X | QS_SOPHIA_STEPS_VERTICAL));
+
+	// Half of the area is cut off, so the end of the target is its middle.
+	auto& host = session.host;
+	host.press(host.self, session.shown, id);
+	host.drag(host.self, 0.5, 0.7);
+	host.drag(host.self, 1, 0);
+	host.release(host.self, 0);
+	host.drag(host.self, 0, 0);
+	QCOMPARE(item->property("log").toString(), "P 0.25,0 0.5,0 p end ");
+	item->setProperty("log", "");
+	host.press(host.self, session.shown, id);
+	host.release(host.self, 1);
+	host.steps(host.self, session.shown, id, -2, 0);
+	QCOMPARE(item->property("log").toString(), "P p cancel step-2 ");
+
+	// Not one that is gone, nor an item that asked for no such thing.
+	item->setProperty("log", "");
+	host.steps(host.self, session.shown + 9, id, 1, 0);
+	host.press(host.self, session.shown, idAt(0));
+	host.drag(host.self, 0.5, 0.5);
+	host.release(host.self, 0);
+	QCOMPARE(item->property("log").toString(), "");
+	QCOMPARE(item->property("clicks").toInt(), 1);
+
+	host.press(host.self, session.shown, id);
+	delete item;
+	host.drag(host.self, 0.5, 0.5);
+	host.release(host.self, 0);
+	session.pointer = 0;
+	settle();
 }
 
 void TestSophiaBar::otherPanelsAreNotDrawn() { // NOLINT

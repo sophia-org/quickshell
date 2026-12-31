@@ -1,6 +1,7 @@
 qt_add_library(quickshell-service-sophia STATIC
 	client.cpp
 	launcher.cpp
+	pointer.cpp
 	qml.cpp
 	workspaces.cpp
 )

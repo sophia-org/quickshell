@@ -23,6 +23,15 @@ struct qs_sophia_target {
 	/* 0 for an item of our own. For a workspace, its action, and the id above is
 	 * the workspace's. Sophia acts on a click there, and the host hears nothing. */
 	uint64_t action;
+	/* What an item of our own follows, of those below. It then gets no click. */
+	uint32_t pointer;
+};
+
+enum {
+	QS_SOPHIA_DRAG_X = 1,
+	QS_SOPHIA_DRAG_Y = 2,
+	QS_SOPHIA_STEPS_VERTICAL = 4,
+	QS_SOPHIA_STEPS_HORIZONTAL = 8
 };
 
 enum { QS_SOPHIA_ACTIVE = 1, QS_SOPHIA_URGENT = 2, QS_SOPHIA_OCCUPIED = 4 };
@@ -69,6 +78,13 @@ struct qs_sophia_host {
 	);
 	/* The item of our own with this id was clicked in the picture of that generation. */
 	void (*click)(void* self, uint64_t generation, uint64_t id);
+	/* The user holds that item, moves to this part of its rectangle, from 0 to 1,
+	 * and lets go. Cancelled when Session ended it instead. */
+	void (*press)(void* self, uint64_t generation, uint64_t id);
+	void (*drag)(void* self, double x, double y);
+	void (*release)(void* self, int cancelled);
+	/* The wheel turned over that item. Down and right are positive. */
+	void (*steps)(void* self, uint64_t generation, uint64_t id, int vertical, int horizontal);
 };
 
 /* Keep the launcher's descriptors out of child processes. Call it before any
@@ -86,6 +102,8 @@ const struct sophia_la_client* qs_sophia_login(void);
  * due without any. */
 short qs_sophia_events(void);
 int qs_sophia_timeout(void);
+/* What a target may follow in this session, as in its `pointer`. */
+uint32_t qs_sophia_pointer(void);
 /* Do what is due. -1 when the session is over. */
 int qs_sophia_turn(void);
 /* The surface's picture changed. */

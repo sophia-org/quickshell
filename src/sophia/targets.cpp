@@ -10,6 +10,7 @@
 #include <qquickwindow.h>
 #include <qrect.h>
 
+#include "services/pointer.hpp"
 #include "services/workspaces.hpp"
 
 namespace qs::sophia {
@@ -32,6 +33,11 @@ void collect(QQuickItem* item, QRect clip, QList<Target>& out) {
 			    .workspace = area->workspace.id,
 			    .action = area->workspace.action,
 			});
+		}
+	} else if (const auto* pointer = qobject_cast<const services::SophiaPointerArea*>(item)) {
+		auto bounds = item->mapRectToScene(item->boundingRect()).toAlignedRect() & clip;
+		if (!bounds.isEmpty() && pointer->available()) {
+			out.append({.item = item, .bounds = bounds, .pointer = pointer->follows()});
 		}
 	} else if (enabled && item->acceptedMouseButtons() != Qt::NoButton) {
 		auto bounds = item->mapRectToScene(item->boundingRect()).toAlignedRect() & clip;
@@ -57,7 +63,9 @@ void sendButton(QQuickWindow* window, QEvent::Type type, QPointF pos, Qt::MouseB
 QList<Target> collectTargets(QQuickWindow* window) {
 	auto out = QList<Target>();
 	collect(window->contentItem(), QRect(QPoint(0, 0), window->size()), out);
-	std::ranges::stable_partition(out, [](const auto& target) { return target.action == 0; });
+	std::ranges::stable_partition(out, [](const auto& target) {
+		return target.action == 0 && target.pointer == 0;
+	});
 	return out;
 }
 

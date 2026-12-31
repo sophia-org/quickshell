@@ -17,11 +17,13 @@ struct Target {
 	// For a SophiaWorkspaceArea, what Sophia knows the workspace by.
 	quint64 workspace = 0;
 	quint64 action = 0;
+	// For a SophiaPointerArea, what it follows, as in session.h.
+	quint32 pointer = 0;
 };
 
 // Visible, enabled items that accept a mouse button, in drawing order: a later
 // entry is drawn above an earlier one. Entries may cover each other. The areas
-// for workspaces come last: shells lay press handlers over whole widgets.
+// for workspaces and the pointer come last: shells lay press handlers over whole widgets.
 [[nodiscard]] QList<Target> collectTargets(QQuickWindow* window);
 
 // Deliver a left click at the centre of the item, as an activation.

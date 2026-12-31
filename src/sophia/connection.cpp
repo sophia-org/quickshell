@@ -30,6 +30,7 @@
 #include "panel_window.hpp"
 #include "popup_window.hpp"
 #include "services/client.hpp"
+#include "services/pointer.hpp"
 #include "services/workspaces.hpp"
 #include "session.h"
 #include "targets.hpp"
@@ -311,6 +312,10 @@ bool SophiaConnection::start() {
 	    .paint = &SophiaConnection::paint,
 	    .targets = &SophiaConnection::targets,
 	    .click = &SophiaConnection::click,
+	    .press = &SophiaConnection::press,
+	    .drag = &SophiaConnection::drag,
+	    .release = &SophiaConnection::release,
+	    .steps = &SophiaConnection::steps,
 	};
 
 	auto fd = qs_sophia_start(&host);
@@ -348,6 +353,7 @@ void SophiaConnection::turn() {
 		return;
 	}
 
+	services::PointerFeed::instance()->set(qs_sophia_pointer());
 	this->writable->setEnabled((qs_sophia_events() & POLLOUT) != 0);
 	this->timer.start(qs_sophia_timeout());
 }
@@ -471,6 +477,26 @@ void SophiaConnection::collect(uint32_t surface) {
 			        .width = static_cast<uint32_t>(rect.width()),
 			        .height = static_cast<uint32_t>(rect.height()),
 			        .action = it->action,
+			        .pointer = 0,
+			    },
+			    .item = it->item,
+			});
+			continue;
+		}
+		if (it->pointer != 0) {
+			// Sophia tells the place in the rectangle, so it is one.
+			if (visible.isEmpty()) continue;
+			const auto rect = *visible.begin();
+			places.append({
+			    .target = {
+			        .surface = surface,
+			        .id = this->idFor(it->item, 0),
+			        .x = rect.x(),
+			        .y = rect.y(),
+			        .width = static_cast<uint32_t>(rect.width()),
+			        .height = static_cast<uint32_t>(rect.height()),
+			        .action = 0,
+			        .pointer = it->pointer,
 			    },
 			    .item = it->item,
 			});
@@ -487,6 +513,7 @@ void SophiaConnection::collect(uint32_t surface) {
 			        .width = static_cast<uint32_t>(rect.width()),
 			        .height = static_cast<uint32_t>(rect.height()),
 			        .action = 0,
+			        .pointer = 0,
 			    },
 			    .item = it->item,
 			});
@@ -553,6 +580,59 @@ void SophiaConnection::click(void* self, uint64_t generation, uint64_t id) {
 		}
 		return;
 	}
+}
+
+const SophiaConnection::Place*
+SophiaConnection::pointerPlace(uint64_t generation, uint64_t id) const {
+	const auto sent = this->sent.constFind(generation);
+	if (sent == this->sent.cend()) return nullptr;
+	auto it = std::ranges::find_if(*sent, [id](const Place& place) {
+		return place.target.id == id && place.target.pointer != 0;
+	});
+	return it == sent->cend() ? nullptr : &*it;
+}
+
+void SophiaConnection::press(void* self, uint64_t generation, uint64_t id) {
+	auto* that = static_cast<SophiaConnection*>(self);
+	const auto* place = that->pointerPlace(generation, id);
+	that->held = place == nullptr ? Place() : *place;
+	if (auto* area = qobject_cast<services::SophiaPointerArea*>(that->held.item)) area->hold(true);
+}
+
+void SophiaConnection::drag(void* self, double x, double y) {
+	auto* that = static_cast<SophiaConnection*>(self);
+	auto* area = qobject_cast<services::SophiaPointerArea*>(that->held.item);
+	if (area == nullptr || area->width() <= 0 || area->height() <= 0) return;
+
+	// The rectangle can be a part of the area.
+	const auto& t = that->held.target;
+	const auto at = area->mapFromScene(QPointF(t.x + x * t.width, t.y + y * t.height));
+	emit area->moved(
+	    (t.pointer & QS_SOPHIA_DRAG_X) == 0 ? 0 : qBound(0.0, at.x() / area->width(), 1.0),
+	    (t.pointer & QS_SOPHIA_DRAG_Y) == 0 ? 0 : qBound(0.0, at.y() / area->height(), 1.0)
+	);
+}
+
+void SophiaConnection::release(void* self, int cancelled) {
+	auto* that = static_cast<SophiaConnection*>(self);
+	auto* area = qobject_cast<services::SophiaPointerArea*>(that->held.item);
+	that->held = {};
+	if (area == nullptr) return;
+	area->hold(false);
+	emit area->released(cancelled != 0);
+}
+
+void SophiaConnection::steps(
+    void* self,
+    uint64_t generation,
+    uint64_t id,
+    int vertical,
+    int horizontal
+) {
+	const auto* place = static_cast<SophiaConnection*>(self)->pointerPlace(generation, id);
+	if (place == nullptr) return;
+	auto* area = qobject_cast<services::SophiaPointerArea*>(place->item);
+	if (area != nullptr) emit area->stepped(vertical, horizontal);
 }
 
 } // namespace qs::sophia

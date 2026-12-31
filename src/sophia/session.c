@@ -12,6 +12,9 @@
 #include "login.h"
 #include "sophia_shell_panel.h"
 #include "sophia_shell_session.h"
+#ifdef SOPHIA_TARGET_POINTER
+#include "r20/panel.h"
+#endif
 
 enum { QUEUE = 65536, OBJECTS = 65536, RETRY_MS = 1000 };
 enum { CREATE = 1, RELEASE = 3 };
@@ -131,6 +134,44 @@ static void popout_closed(uint64_t id) {
 	host.closed(host.self, id);
 }
 
+/* The host asked for a workspace. In the pointer trial this follows its answered
+ * click, and waits here while the session is full. */
+static struct sophia_sf_record activation;
+static int activate(void) {
+	int status;
+	if (!activation.header.kind) return 0;
+	activation.value.indicator_activate.transaction = next_transaction;
+	if ((status = send_record(&activation)) != 0) return status;
+	next_transaction++;
+	activation.header.kind = 0;
+	return 0;
+}
+/* Answer a click, and ask for its workspace if there is one. */
+static int answer_click(struct sophia_sf_record r[2], int workspace) {
+#ifdef SOPHIA_TARGET_POINTER
+	uint64_t ticket = 0;
+	int status = activate();
+	if (status) return status;
+	status = sf_r20_panel_answer(
+	    &session,
+	    next_transaction,
+	    r[0].value.action_ack.event_id,
+	    r[0].value.action_ack.disposition,
+	    &ticket
+	);
+	/* Session withdrew the click before this answer. */
+	if (status == SOPHIA_9P_AGAIN) return 0;
+	if ((status = took(status, ticket)) != 0) return status;
+	next_transaction++;
+	if (workspace) activation = r[1];
+	return activate() < 0 ? -1 : 0;
+#else
+	const int status = send_records(r, workspace ? 2 : 1);
+	if (!status) next_transaction += workspace ? 2 : 1;
+	return status;
+#endif
+}
+
 static int click(const struct sophia_sf_action* a) {
 	static uint64_t last_click;
 	struct sophia_sf_record r[2] = {0};
@@ -174,8 +215,7 @@ static int click(const struct sophia_sf_action* a) {
 	                                           a->target_id,
 	                                           a->action_id,
 	                                           a->event_id};
-	if ((status = send_records(r, workspace ? 2 : 1)) != 0) return status;
-	next_transaction += workspace ? 2 : 1;
+	if ((status = answer_click(r, workspace)) != 0) return status;
 	if (a->event_id > last_click) last_click = a->event_id;
 	if (dismissed) {
 		fputs("quickshell-sophia: a press outside closes the popout\n", stderr);
@@ -192,6 +232,83 @@ static int click(const struct sophia_sf_action* a) {
 	if (accepted && !workspace) host.click(host.self, shown_generation, a->target_id);
 	return 0;
 }
+
+uint32_t qs_sophia_pointer(void) {
+	uint32_t mask = 0;
+#ifdef SOPHIA_TARGET_POINTER
+	const struct sf_r20_limits* l = running ? sf_r20_panel_limits(&session) : NULL;
+	if (l && l->press_granted) mask |= QS_SOPHIA_STEPS_VERTICAL | QS_SOPHIA_STEPS_HORIZONTAL;
+	if (l && l->press_granted && l->drag_granted && l->drag_axis_steps)
+		mask |= QS_SOPHIA_DRAG_X | QS_SOPHIA_DRAG_Y;
+#endif
+	return mask;
+}
+#ifdef SOPHIA_TARGET_POINTER
+/* Session has checked each record against the ones before it. */
+static int pointer(void) {
+	const struct sf_r20_pointer* e = sf_r20_panel_pointer(&session);
+	const struct sf_r20_limits* l = sf_r20_panel_limits(&session);
+	if (!e || !l) return fail("a pointer record could not be read");
+	switch (e->header.kind) {
+	case SF_R20_POINTER_PRESS:
+		host.press(
+		    host.self,
+		    e->value.press.place.candidate_generation,
+		    e->value.press.place.target_id
+		);
+		return 0;
+	case SF_R20_POINTER_DRAG:
+		host.drag(
+		    host.self,
+		    (double) e->value.drag.x / l->drag_axis_steps,
+		    (double) e->value.drag.y / l->drag_axis_steps
+		);
+		return 0;
+	case SF_R20_POINTER_PRESS_END: host.release(host.self, e->value.press_end.outcome == 3); return 0;
+	case SF_R20_POINTER_STEPS:
+		host.steps(
+		    host.self,
+		    e->value.steps.place.candidate_generation,
+		    e->value.steps.place.target_id,
+		    e->value.steps.vertical,
+		    e->value.steps.horizontal
+		);
+		return 0;
+	default: return 0; /* Nothing asks for hover. */
+	}
+}
+static int acknowledge_pointer(void) {
+	while (ticket_count < SOPHIA_SS_SLOTS) {
+		uint64_t ticket = 0;
+		int status = sf_r20_panel_ack(&session, next_transaction, &ticket);
+		if (status == SOPHIA_9P_AGAIN) return 0;
+		if ((status = took(status, ticket)) != 0) return status < 0 ? -1 : 0;
+		next_transaction++;
+	}
+	return 0;
+}
+/* The targets go beside the scene, each with its flags. */
+static int commit_scene(struct sophia_sft_commit* v, uint32_t count, uint64_t* ticket) {
+	static struct sf_r20_target rows[MAX_TARGETS];
+	const uint32_t may = qs_sophia_pointer();
+	uint32_t i;
+	for (i = 0; i < count; i++) {
+		const uint32_t p = frame_targets[i].action ? 0 : frame_targets[i].pointer & may;
+		rows[i].target = v->candidate.targets[i];
+		rows[i].flags = (p ? SF_R20_PRESS : 0) | (p & QS_SOPHIA_DRAG_X ? SF_R20_DRAG_X : 0)
+		              | (p & QS_SOPHIA_DRAG_Y ? SF_R20_DRAG_Y : 0)
+		              | (p & QS_SOPHIA_STEPS_VERTICAL ? SF_R20_STEPS_VERTICAL : 0)
+		              | (p & QS_SOPHIA_STEPS_HORIZONTAL ? SF_R20_STEPS_HORIZONTAL : 0);
+	}
+	v->candidate.target_count = 0;
+	return sf_r20_panel_commit(&panel, v, rows, count, ticket);
+}
+#else
+static int commit_scene(struct sophia_sft_commit* v, uint32_t count, uint64_t* ticket) {
+	(void) count;
+	return sophia_ss_panel_commit(&panel, v, ticket);
+}
+#endif
 
 static int allocated(const allocation* a) {
 	const uint16_t operation = asked.operation, surface = (uint16_t) (asked.role - 1);
@@ -329,6 +446,13 @@ static int event(const struct sophia_sf_record* e) {
 		p->use = FREE;
 		return 0;
 	case SOPHIA_SF_ACTION: return click(&e->value.action);
+#ifdef SOPHIA_TARGET_POINTER
+	case SF_R20_POINTER_HOVER:
+	case SF_R20_POINTER_PRESS:
+	case SF_R20_POINTER_PRESS_END:
+	case SF_R20_POINTER_DRAG:
+	case SF_R20_POINTER_STEPS: return pointer();
+#endif
 	case SOPHIA_SF_INDICATOR_ACTIVATION_OUTCOME:
 		if (e->value.indicator_activation_outcome.status)
 			fprintf(
@@ -523,7 +647,7 @@ static int commit(struct picture* bar, struct picture* popout) {
 		}
 	}
 	c->transaction = next_transaction;
-	status = sophia_ss_panel_commit(&panel, &v, &ticket);
+	status = commit_scene(&v, n, &ticket);
 	status = took(status, ticket);
 	if (status) return status;
 	next_transaction += 2;
@@ -669,7 +793,11 @@ int qs_sophia_start(const struct qs_sophia_host* h) {
 	thickness = (int) number("SOPHIA_SHELL_BAR_THICKNESS", 1);
 	if (thickness < 0) return fail("the bar has no thickness");
 	if (qs_login_start("bar")) return -1;
+#ifdef SOPHIA_TARGET_POINTER
+	config.offer = sf_r20_panel_hello();
+#else
 	config.offer = sophia_panel_hello();
+#endif
 	config.object_storage = malloc(OBJECTS);
 	if (!storage || !config.object_storage
 	    || sophia_ss_open_attached(&session, &qs_login.role, qs_login.root, &config, storage, bytes))
@@ -698,7 +826,11 @@ int qs_sophia_turn(void) {
 	if (check_tickets()) return -1;
 	while (!sophia_ss_event(&session, &e) && !(status = event(e)))
 		if (sophia_ss_consume(&session)) return fail("the connection ended");
-	if (status < 0 || fetch() || advance() < 0) return -1;
+	if (status < 0 || activate() < 0) return -1;
+#ifdef SOPHIA_TARGET_POINTER
+	if (acknowledge_pointer()) return -1;
+#endif
+	if (fetch() || advance() < 0) return -1;
 	if (sophia_ss_ack(&session) < 0) return fail("events could not be acknowledged");
 	return 0;
 }

@@ -8,6 +8,9 @@
 
 #include "sophia_shell_panel.h"
 #include "sophia_shell_session.h"
+#ifdef SOPHIA_TARGET_POINTER
+#include "r20/panel.h"
+#endif
 
 static int failures;
 #define CHECK(what)                                                                                \
@@ -43,6 +46,10 @@ static struct {
 	uint64_t screen[2], filling, last_offer;
 	int credit, open_stream, hold_frames, hold_pictures;
 	struct sophia_sft_commit frame;
+	uint32_t flags[64];
+	struct sophia_sf_action_ack answered;
+	struct sophia_sf_action clicked;
+	int busy;
 	unsigned frames, acks, stale, released;
 	uint8_t pixels[BYTES];
 } fake;
@@ -77,6 +84,20 @@ static int fake_submit(
 ) {
 	(void) s;
 	*ticket = 1;
+#ifdef SOPHIA_TARGET_POINTER
+	/* The answer went on its own, and has to be there first. */
+	if (r->header.kind == SOPHIA_SF_INDICATOR_ACTIVATE) {
+		const struct sophia_sf_indicator_activate* v = &r->value.indicator_activate;
+		if (fake.busy) return fake.busy--, SOPHIA_9P_BUSY;
+		CHECK(count == 1 && fake.answered.disposition == 1 && v->event_id == fake.answered.event_id);
+		CHECK(v->indicator == fake.answered.target_id && v->action == fake.answered.action_id);
+		CHECK(v->transaction > fake.answered.transaction);
+		fake.activate = *v;
+		fake.activations++;
+		return 0;
+	}
+	CHECK(count == 1 && r->header.kind != SOPHIA_SF_ACTION_ACK);
+#endif
 	if (r->header.kind == SOPHIA_SF_ACTION_ACK && count == 2) {
 		/* Session wants the request and its click to agree. */
 		const struct sophia_sf_action_ack* k = &r[0].value.action_ack;
@@ -247,6 +268,74 @@ static int fake_retire(
 	return 0;
 }
 
+#ifdef SOPHIA_TARGET_POINTER
+static struct sf_r20_limits fake_pointer_limits;
+static struct sf_r20_pointer fake_pointer;
+static unsigned fake_owed;
+static int fake_withdrawn;
+static const struct sf_r20_limits* fake_r20_limits(const struct sophia_ss* s) {
+	(void) s;
+	return &fake_pointer_limits;
+}
+static const struct sf_r20_pointer* fake_r20_pointer(const struct sophia_ss* s) {
+	(void) s;
+	return &fake_pointer;
+}
+static int fake_r20_commit(
+    struct sophia_ss_panel* p,
+    const struct sophia_sft_commit* v,
+    const struct sf_r20_target* rows,
+    size_t count,
+    uint64_t* ticket
+) {
+	struct sophia_sft_commit all = *v;
+	size_t i;
+	CHECK(!v->candidate.target_count && count <= 64);
+	all.candidate.target_count = (uint16_t) count;
+	for (i = 0; i < count; i++) {
+		all.candidate.targets[i] = rows[i].target;
+		fake.flags[i] = rows[i].flags;
+	}
+	return fake_commit(p, &all, ticket);
+}
+static int fake_r20_ack(struct sophia_ss* s, uint64_t transaction, uint64_t* ticket) {
+	(void) s;
+	CHECK(transaction);
+	if (!fake_owed) return SOPHIA_9P_AGAIN;
+	if (fake.busy) return fake.busy--, SOPHIA_9P_BUSY;
+	*ticket = 1;
+	fake_owed--;
+	return 0;
+}
+static int fake_r20_answer(
+    struct sophia_ss* s,
+    uint64_t transaction,
+    uint64_t event_id,
+    uint16_t disposition,
+    uint64_t* ticket
+) {
+	const struct sophia_sf_action* a = &fake.clicked;
+	(void) s;
+	if (fake_withdrawn) return SOPHIA_9P_AGAIN;
+	CHECK(a->event_id == event_id && transaction);
+	*ticket = 1;
+	fake.answered = (struct sophia_sf_action_ack) {
+	    .transaction = transaction,
+	    .target_id = a->target_id,
+	    .action_id = a->action_id,
+	    .event_id = event_id,
+	    .disposition = disposition
+	};
+	fake.acks++;
+	fake.stale += disposition == 2;
+	return 0;
+}
+#define sf_r20_panel_limits fake_r20_limits
+#define sf_r20_panel_pointer fake_r20_pointer
+#define sf_r20_panel_commit fake_r20_commit
+#define sf_r20_panel_ack fake_r20_ack
+#define sf_r20_panel_answer fake_r20_answer
+#endif
 #define sophia_ss_limits fake_limits
 #define sophia_ss_submit fake_submit
 #define sophia_ss_object fake_object
@@ -271,6 +360,12 @@ static struct {
 	unsigned lists, count;
 	struct qs_sophia_workspace first, area;
 	char name[33];
+	/* What the popout's target follows, and what came of it. */
+	uint32_t follows;
+	uint64_t pressed;
+	unsigned drags, releases, cancelled;
+	double x, y;
+	int vertical, horizontal;
 } seen;
 
 static void on_granted(void* self, uint32_t surface, uint32_t width, uint32_t height) {
@@ -313,10 +408,10 @@ static uint32_t on_targets(
 	(void) shown;
 	(void) max;
 	uint32_t n = 0;
-	if (popout) out[n++] = (struct qs_sophia_target) {POPOUT, 20, 0, 0, 5, 5, 0};
-	out[n++] = (struct qs_sophia_target) {BAR, 10, 0, 0, 5, 5, 0};
+	if (popout) out[n++] = (struct qs_sophia_target) {POPOUT, 20, 0, 0, 5, 5, 0, seen.follows};
+	out[n++] = (struct qs_sophia_target) {BAR, 10, 0, 0, 5, 5, 0, 0};
 	if (seen.area.id)
-		out[n++] = (struct qs_sophia_target) {BAR, seen.area.id, 10, 0, 5, 5, seen.area.action};
+		out[n++] = (struct qs_sophia_target) {BAR, seen.area.id, 10, 0, 5, 5, seen.area.action, 0};
 	return n;
 }
 static void on_click(void* self, uint64_t version, uint64_t id) {
@@ -326,14 +421,39 @@ static void on_click(void* self, uint64_t version, uint64_t id) {
 	seen.clicked = id;
 }
 
+static void on_press(void* self, uint64_t version, uint64_t id) {
+	(void) self;
+	CHECK(version == shown_generation);
+	seen.pressed = id;
+}
+static void on_drag(void* self, double x, double y) {
+	(void) self;
+	seen.drags++;
+	seen.x = x;
+	seen.y = y;
+}
+static void on_release(void* self, int cancelled) {
+	(void) self;
+	seen.releases++;
+	seen.cancelled += cancelled != 0;
+}
+static void on_steps(void* self, uint64_t version, uint64_t id, int vertical, int horizontal) {
+	(void) self;
+	CHECK(version == shown_generation && id == 20);
+	seen.vertical += vertical;
+	seen.horizontal += horizontal;
+}
+
 static int deliver(void) {
 	unsigned i, count = fake.count;
 	struct sophia_sf_record events[32];
 	memcpy(events, fake.events, sizeof events);
 	fake.count = 0;
 	ticket_count = 0;
-	for (i = 0; i < count; i++)
+	for (i = 0; i < count; i++) {
+		if (events[i].header.kind == SOPHIA_SF_ACTION) fake.clicked = events[i].value.action;
 		if (event(&events[i])) return -1;
+	}
 	return 0;
 }
 /* Session answers the last request. */
@@ -674,6 +794,76 @@ static void reads_workspaces(void) {
 	settle(1);
 }
 
+#ifdef SOPHIA_TARGET_POINTER
+static int point(uint16_t kind) {
+	struct sophia_sf_record e = {0};
+	e.header.kind = fake_pointer.header.kind = kind;
+	fake_owed += kind == SF_R20_POINTER_DRAG || kind == SF_R20_POINTER_STEPS;
+	return event(&e) || acknowledge_pointer();
+}
+static void follows_the_pointer(void) {
+	const unsigned clicks = seen.clicks, acks = fake.acks, activations = fake.activations;
+	uint64_t before;
+	seen.follows = QS_SOPHIA_DRAG_X | QS_SOPHIA_STEPS_VERTICAL;
+	want(70);
+	settle(1);
+	/* Nothing is asked for without the right to it. */
+	CHECK(shown_count == 2 && !qs_sophia_pointer() && !fake.flags[0] && !fake.flags[1]);
+	fake_pointer_limits.press_granted = 1;
+	CHECK(qs_sophia_pointer() == (QS_SOPHIA_STEPS_VERTICAL | QS_SOPHIA_STEPS_HORIZONTAL));
+	fake_pointer_limits.drag_granted = 1;
+	fake_pointer_limits.drag_axis_steps = 1000;
+	qs_sophia_dirty(BAR);
+	settle(1);
+	CHECK(!fake.flags[0]);
+	CHECK(fake.flags[1] == (SF_R20_PRESS | SF_R20_DRAG_X | SF_R20_STEPS_VERTICAL));
+
+	memset(&fake_pointer, 0, sizeof fake_pointer);
+	fake_pointer.value.press.place.candidate_generation = shown_generation;
+	fake_pointer.value.press.place.target_id = 20;
+	CHECK(!point(SF_R20_POINTER_PRESS) && seen.pressed == 20);
+	memset(&fake_pointer, 0, sizeof fake_pointer);
+	fake_pointer.value.drag.x = 250;
+	fake.busy = 1;
+	CHECK(!point(SF_R20_POINTER_DRAG) && seen.drags == 1 && seen.x == 0.25 && seen.y == 0);
+	/* A full session leaves the ack for the next turn. */
+	CHECK(fake_owed == 1 && !acknowledge_pointer() && !fake_owed);
+	fake_pointer.value.drag.x = 1000;
+	CHECK(!point(SF_R20_POINTER_DRAG) && seen.x == 1 && !fake_owed);
+	memset(&fake_pointer, 0, sizeof fake_pointer);
+	fake_pointer.value.press_end.outcome = 2;
+	CHECK(!point(SF_R20_POINTER_PRESS_END) && seen.releases == 1 && !seen.cancelled);
+	fake_pointer.value.press_end.outcome = 3;
+	CHECK(!point(SF_R20_POINTER_PRESS_END) && seen.releases == 2 && seen.cancelled == 1);
+	memset(&fake_pointer, 0, sizeof fake_pointer);
+	fake_pointer.value.steps.place.candidate_generation = shown_generation;
+	fake_pointer.value.steps.place.target_id = 20;
+	fake_pointer.value.steps.vertical = -2;
+	CHECK(!point(SF_R20_POINTER_STEPS) && seen.vertical == -2 && !seen.horizontal && !fake_owed);
+	CHECK(seen.clicks == clicks && fake.acks == acks);
+
+	/* The workspace waits while the session is full, and is asked for once. */
+	seen.area = (struct qs_sophia_workspace) {.id = 10, .action = 1};
+	qs_sophia_dirty(BAR);
+	settle(1);
+	fake.busy = 1;
+	invoke_workspace(10, 1);
+	CHECK(!deliver() && fake.activations == activations && fake.acks == acks + 1);
+	CHECK(!activate() && !activate() && fake.activations == activations + 1);
+	/* A click that Session withdrew gets no answer and does nothing. */
+	fake_withdrawn = 1;
+	before = next_transaction;
+	invoke_workspace(10, 1);
+	CHECK(!deliver() && !activate() && fake.activations == activations + 1);
+	CHECK(next_transaction == before);
+	fake_withdrawn = 0;
+	seen.area.id = 0;
+	seen.follows = 0;
+	want(0);
+	settle(1);
+}
+#endif
+
 int main(void) {
 	host = (struct qs_sophia_host) {
 	    .granted = on_granted,
@@ -681,8 +871,13 @@ int main(void) {
 	    .workspaces = on_workspaces,
 	    .paint = on_paint,
 	    .targets = on_targets,
-	    .click = on_click
+	    .click = on_click,
+	    .press = on_press,
+	    .drag = on_drag,
+	    .release = on_release,
+	    .steps = on_steps
 	};
+	running = 1;
 	fake.limits.max_candidate_targets = 64;
 	fake.limits.max_popout_extent_px = 1024;
 	fake.limits.max_margin_logical = 64;
@@ -698,6 +893,9 @@ int main(void) {
 	press_outside();
 	taken_away();
 	refused();
+#ifdef SOPHIA_TARGET_POINTER
+	follows_the_pointer();
+#endif
 	fprintf(stderr, "%d failed\n", failures);
 	return failures != 0;
 }

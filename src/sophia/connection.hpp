@@ -95,6 +95,11 @@ private:
 	    uint32_t max
 	);
 	static void click(void* self, uint64_t generation, uint64_t id);
+	static void press(void* self, uint64_t generation, uint64_t id);
+	static void drag(void* self, double x, double y);
+	static void release(void* self, int cancelled);
+	static void steps(void* self, uint64_t generation, uint64_t id, int vertical, int horizontal);
+	[[nodiscard]] const Place* pointerPlace(uint64_t generation, uint64_t id) const;
 
 	QList<QPointer<SophiaPanelWindow>> offered;
 	QPointer<SophiaPanelWindow> bar;
@@ -108,6 +113,8 @@ private:
 	// The places of the frames sent.
 	QHash<quint64, QList<Place>> sent;
 	QHash<QObject*, QList<quint64>> ids;
+	// The area that the user holds, and where it was then.
+	Place held;
 	quint64 nextId = 1;
 	QSocketNotifier* readable = nullptr;
 	QSocketNotifier* writable = nullptr;

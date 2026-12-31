@@ -24,6 +24,7 @@ private slots:
 	void emptyPopupWaitsForItsSize();
 	void goneOrMisplacedPopup();
 	void workspacesHaveTheirOwnTargets();
+	void pointerAreaFollowsDragsAndSteps();
 	void otherPanelsAreNotDrawn();
 	void reloadedBarDoesNotWarn();
 };
