@@ -9,6 +9,7 @@
 #include <qtypes.h>
 
 struct sophia_la_client;
+struct sophia_service_action;
 struct sophia_service_session;
 
 namespace qs::sophia::services {
@@ -33,6 +34,14 @@ public:
 
 	// Null unless signed in. The session hides what is not current.
 	[[nodiscard]] const sophia_service_session* session() const;
+
+	// Sends one change of `volume` that the user made. `target` is that of the
+	// object that was shown. While another is outstanding it waits, and only the
+	// newest waits for each control. It is sent once at most, whatever comes of it.
+	void act(quint64 target, const sophia_service_action& action);
+	// False once Session has refused a change for want of a grant. Nothing tells
+	// that earlier.
+	[[nodiscard]] bool mayAct() const;
 
 signals:
 	// Something may have changed, or the connection ended.

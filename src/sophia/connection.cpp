@@ -510,7 +510,14 @@ uint32_t SophiaConnection::targets(
 	auto places = QList<Place>();
 	if (popout != 0) places = that->surfaces[QS_SOPHIA_POPOUT].painted;
 	places += that->surfaces[QS_SOPHIA_BAR].painted;
-	places.resize(qMin(places.size(), static_cast<qsizetype>(max)));
+	if (places.size() > max) {
+		static auto warned = false; // NOLINT
+		if (!std::exchange(warned, true)) {
+			qWarning() << "Sophia takes" << max << "click targets at once. Some of" << places.size()
+			           << "on the bar and its popup get no clicks.";
+		}
+		places.resize(max);
+	}
 	for (qsizetype i = 0; i < places.size(); i++) out[i] = places.at(i).target;
 	that->sent.insert(generation, places);
 	return static_cast<uint32_t>(places.size());

@@ -2,12 +2,14 @@
 #include <array>
 #include <limits>
 #include <memory>
+#include <utility>
 
 #include <poll.h>
 #include <qbytearray.h>
 #include <qdeadlinetimer.h>
 #include <qdebug.h>
 #include <qfile.h>
+#include <qlist.h>
 #include <qlogging.h>
 #include <qobject.h>
 #include <qsocketnotifier.h>
@@ -84,11 +86,54 @@ struct ServicesClient::Connection {
 	sophia_la_client login {};
 	sophia_service_session session {};
 	bool reading = false;
+
+	struct Wanted {
+		quint64 target;
+		sophia_service_action action;
+	};
+	QList<Wanted> wanted;
+	// What could be changed when the last one was sent.
+	quint32 changeable = 0;
+
+	void act(quint64 now);
 	std::array<quint8, static_cast<size_t>(MSIZE) * (2 * REQUESTS + 1)> storage {};
 
 	std::unique_ptr<Watch> roleWatch;
 	std::unique_ptr<Watch> relayWatch;
 };
+
+namespace {
+
+// The target of the current `volume` object and all that it lets a reader
+// change. Both are 0 when there is none, as during a lock.
+std::pair<quint64, quint32> current(const sophia_service_session* session) {
+	uint64_t generation = 0;
+	uint64_t target = 0;
+	sophia_service_volume_facts facts {};
+	if (sophia_service_volume(session, &generation, &target, &facts) == 0
+	    || facts.state != SOPHIA_SERVICE_AVAILABLE)
+	{
+		return {0, 0};
+	}
+	return {target, facts.output.can_change << 16 | facts.input.can_change};
+}
+
+} // namespace
+
+void ServicesClient::Connection::act(quint64 now) {
+	const auto [target, changeable] = current(&this->session);
+	// One made on devices that are gone, or before a lock, is not for these.
+	this->wanted.removeIf([target](const auto& next) { return next.target != target; });
+	while (!this->wanted.isEmpty()) {
+		const auto& next = this->wanted.first();
+		// Not taken: the last one is outstanding or the connection is reading.
+		if (sophia_service_act(&this->session, next.target, &next.action, now) == SOPHIA_SERVICE_BUSY) {
+			return;
+		}
+		this->changeable = changeable;
+		this->wanted.removeFirst();
+	}
+}
 
 ServicesClient::ServicesClient() {
 	this->timer.setSingleShot(true);
@@ -104,6 +149,25 @@ ServicesClient* ServicesClient::instance() {
 
 const sophia_service_session* ServicesClient::session() const {
 	return this->connection && this->connection->reading ? &this->connection->session : nullptr;
+}
+
+void ServicesClient::act(quint64 target, const sophia_service_action& action) {
+	if (this->session() == nullptr) return;
+	auto& wanted = this->connection->wanted;
+	wanted.removeIf([&action](const auto& other) {
+		return other.action.direction == action.direction && other.action.change == action.change;
+	});
+	wanted.append({.target = target, .action = action});
+	// Later, because this comes from a click in QML and a turn can change it.
+	this->timer.start(0);
+}
+
+bool ServicesClient::mayAct() const {
+	const auto* session = this->session();
+	// The same answer means that the device does not take the change. Session
+	// checks that against what it last published, so then other bits follow.
+	return sophia_service_action_status(session, nullptr) != SOPHIA_SERVICE_ACTION_NOT_ALLOWED
+	    || current(session).second != this->connection->changeable;
 }
 
 void ServicesClient::start(const QString& path, const sophia_la_client* login) {
@@ -218,7 +282,10 @@ bool ServicesClient::advance(quint64 now) {
 		c.reading = true;
 	}
 
-	return sophia_service_dispatch(&c.session, now, BUDGET) == 0;
+	if (sophia_service_dispatch(&c.session, now, BUDGET) != 0) return false;
+	if (!this->mayAct()) c.wanted.clear();
+	c.act(now);
+	return true;
 }
 
 } // namespace qs::sophia::services

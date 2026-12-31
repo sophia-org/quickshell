@@ -1,9 +1,12 @@
 #include "qml.hpp"
+#include <algorithm>
 #include <cstdint>
 
+#include <qnumeric.h>
 #include <qobject.h>
 #include <qstring.h>
 #include <qtypes.h>
+#include <qvariant.h>
 
 #include "client.hpp"
 #include "sdk.hpp"
@@ -12,17 +15,44 @@ namespace qs::sophia::services {
 
 namespace {
 
-SophiaVolume::Endpoint endpoint(const sophia_service_endpoint& from) {
+SophiaVolume::Endpoint endpoint(const sophia_service_endpoint& from, bool mayAct) {
 	auto to = SophiaVolume::Endpoint();
 	if ((from.present & SOPHIA_SERVICE_LEVEL) != 0) to.level = from.level_permille / 1000.0;
 	if ((from.present & SOPHIA_SERVICE_MUTED) != 0) to.muted = from.muted;
-	if ((from.present & SOPHIA_SERVICE_DEFAULT) != 0) {
-		for (auto i = 0; i < from.device_count; i++) {
-			const auto& device = from.devices[i]; // NOLINT: the SDK checked the count
-			if (device.id == from.default_device) to.name = QString::fromUtf8(device.name);
-		}
+	if ((from.present & SOPHIA_SERVICE_DEFAULT) != 0) to.device = from.default_device;
+	for (auto i = 0; i < from.device_count; i++) {
+		const auto& device = from.devices[i]; // NOLINT: the SDK checked the count
+		const auto name = QString::fromUtf8(device.name);
+		if (device.id == to.device) to.name = name;
+		to.devices.append(QVariantMap {{"id", device.id}, {"name", name}});
 	}
+	// Session takes a level or a mute for the default device only.
+	const auto can = mayAct ? from.can_change : 0;
+	to.canSetLevel = to.device != 0 && (can & SOPHIA_SERVICE_LEVEL) != 0;
+	to.canMute = to.device != 0 && (can & SOPHIA_SERVICE_MUTED) != 0;
+	to.canChoose = (can & SOPHIA_SERVICE_DEFAULT) != 0;
 	return to;
+}
+
+// What is shown names the target and the device, not what is now current.
+void setLevel(quint64 target, quint16 direction, const SophiaVolume::Endpoint& shown, qreal level) {
+	if (!shown.canSetLevel || qIsNaN(level)) return;
+	const auto value = static_cast<quint16>(qRound(qBound(0.0, level, 1.0) * 1000));
+	ServicesClient::instance()->act(target, {SOPHIA_SERVICE_SET_LEVEL, direction, shown.device, value});
+}
+
+void setMuted(quint64 target, quint16 direction, const SophiaVolume::Endpoint& shown, bool muted) {
+	if (!shown.canMute) return;
+	const auto value = static_cast<quint16>(muted ? 1 : 0);
+	ServicesClient::instance()->act(target, {SOPHIA_SERVICE_SET_MUTE, direction, shown.device, value});
+}
+
+void setDevice(quint64 target, quint16 direction, const SophiaVolume::Endpoint& shown, quint32 id) {
+	const auto listed = std::ranges::any_of(shown.devices, [id](const auto& device) {
+		return device.toMap().value("id").toUInt() == id;
+	});
+	if (!shown.canChoose || !listed) return;
+	ServicesClient::instance()->act(target, {SOPHIA_SERVICE_SET_DEFAULT, direction, id, 0});
 }
 
 } // namespace
@@ -92,13 +122,34 @@ void SophiaVolume::update() {
 	if (sophia_service_volume(ServicesClient::instance()->session(), &generation, &target, &facts) != 0
 	    && facts.state == SOPHIA_SERVICE_AVAILABLE)
 	{
+		const auto mayAct = ServicesClient::instance()->mayAct();
 		next.available = true;
-		next.output = endpoint(facts.output);
-		next.input = endpoint(facts.input);
+		next.target = target;
+		next.output = endpoint(facts.output, mayAct);
+		next.input = endpoint(facts.input, mayAct);
 	}
 	if (next == this->value) return;
 	this->value = next;
 	emit this->changed();
+}
+
+void SophiaVolume::setOutputLevel(qreal level) {
+	setLevel(this->value.target, SOPHIA_SERVICE_OUTPUT, this->value.output, level);
+}
+void SophiaVolume::setInputLevel(qreal level) {
+	setLevel(this->value.target, SOPHIA_SERVICE_INPUT, this->value.input, level);
+}
+void SophiaVolume::setOutputMuted(bool muted) {
+	setMuted(this->value.target, SOPHIA_SERVICE_OUTPUT, this->value.output, muted);
+}
+void SophiaVolume::setInputMuted(bool muted) {
+	setMuted(this->value.target, SOPHIA_SERVICE_INPUT, this->value.input, muted);
+}
+void SophiaVolume::setOutputDevice(quint32 id) {
+	setDevice(this->value.target, SOPHIA_SERVICE_OUTPUT, this->value.output, id);
+}
+void SophiaVolume::setInputDevice(quint32 id) {
+	setDevice(this->value.target, SOPHIA_SERVICE_INPUT, this->value.input, id);
 }
 
 SophiaNetwork::SophiaNetwork(QObject* parent): QObject(parent) {

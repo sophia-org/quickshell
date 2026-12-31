@@ -115,7 +115,7 @@ public:
 		auto object = QByteArray(reinterpret_cast<const char*>(bytes.data()), N); // NOLINT
 		set<quint16>(object, 6, kind);
 		set<quint64>(object, 16, 0);
-		if (service == SOPHIA_SERVICE_VOLUME) set<quint64>(object, 56, 1);
+		if (service == SOPHIA_SERVICE_VOLUME) set<quint64>(object, 56, this->target);
 		this->objects[service] = object;
 		// Session announces nothing before it has negotiated.
 		if (this->sequence == 0) this->early.push_back(service);
@@ -161,6 +161,23 @@ public:
 	quint64 opens = 0;
 	std::vector<QByteArray> audiences;
 
+	// The `volume` actions taken or refused, and what to refuse the next with.
+	struct Action {
+		quint64 submission;
+		quint64 target;
+		quint16 change;
+		quint16 direction;
+		quint32 device;
+		quint16 value;
+	};
+	std::vector<Action> actions;
+	quint32 refusal = 0;
+	quint64 target = 1;
+
+	void finish(quint16 result) {
+		this->event(SOPHIA_SERVICE_ACTION_RESULT, {this->actions.back().submission, result});
+	}
+
 private:
 	static void send(Pipe& pipe, quint8 type, quint16 tag, const QByteArray& body) {
 		auto out = QByteArray();
@@ -193,6 +210,25 @@ private:
 		put(out, sequence);
 		for (auto word: words) put(out, word);
 		return out;
+	}
+
+	void act(Pipe& pipe, quint16 tag, const QByteArray& body) {
+		const auto& s = this->staged;
+		const auto submission = get<quint64>(s, 16);
+		this->actions.push_back({
+		    .submission = submission,
+		    .target = get<quint64>(s, 32),
+		    .change = get<quint16>(s, 40),
+		    .direction = get<quint16>(s, 42),
+		    .device = get<quint32>(s, 44),
+		    .value = get<quint16>(s, 48),
+		});
+		if (this->refusal != 0) {
+			fail(pipe, tag, this->refusal);
+			return;
+		}
+		send(pipe, 119, tag, body);
+		this->event(SOPHIA_SERVICE_SUBMITTED, {submission, SOPHIA_SERVICE_VOLUME_ACTION});
 	}
 
 	void announce(quint16 service) {
@@ -333,9 +369,14 @@ private:
 			put<quint32>(body, data.size());
 			if (name == "rpc" && data != this->nonce) qFatal("the relay got another login's challenge");
 			if (name == "transaction") this->staged += data;
+			const auto kind = this->staged.size() >= 32 ? get<quint16>(this->staged, 6) : 0;
+			if (name == "submit" && kind == SOPHIA_SERVICE_VOLUME_ACTION) {
+				this->act(pipe, tag, body);
+				return;
+			}
 			send(pipe, 119, tag, body);
 			if (name == "submit") {
-				if (get<quint16>(this->staged, 6) != SOPHIA_SERVICE_NEGOTIATE) qFatal("a reader only reads");
+				if (kind != SOPHIA_SERVICE_NEGOTIATE) qFatal("an unexpected candidate");
 				this->event(SOPHIA_SERVICE_SUBMITTED, {get<quint64>(this->staged, 16), SOPHIA_SERVICE_NEGOTIATE});
 				this->event(
 				    SOPHIA_SERVICE_NEGOTIATED,
@@ -432,6 +473,10 @@ sophia_service_facts busy(quint16 permille) {
 }
 
 } // namespace
+
+void TestSophiaServices::initTestCase() { // NOLINT
+	qml_register_types_Quickshell_Services_Sophia();
+}
 
 void TestSophiaServices::init() { // NOLINT
 	PEER = std::make_unique<FakeSession>();
@@ -599,7 +644,6 @@ void TestSophiaServices::survivesAMissingSocket() { // NOLINT
 }
 
 void TestSophiaServices::bindsInQml() { // NOLINT
-	qml_register_types_Quickshell_Services_Sophia();
 	auto engine = QQmlEngine();
 	auto component = QQmlComponent(&engine);
 	component.setData(
@@ -623,6 +667,296 @@ void TestSophiaServices::bindsInQml() { // NOLINT
 	n.received_bytes_per_second = 512;
 	PEER->publish(n);
 	QTRY_COMPARE(object->property("text").toString(), "wired 512");
+}
+
+namespace {
+
+constexpr quint32 EINVAL_9P = 22;
+constexpr quint16 ALL = SOPHIA_SERVICE_LEVEL | SOPHIA_SERVICE_MUTED | SOPHIA_SERVICE_DEFAULT;
+
+// Speakers and headphones, and one microphone.
+sophia_service_volume_facts sound(quint16 permille, quint32 output = 5) {
+	auto v = sophia_service_volume_facts {};
+	v.state = SOPHIA_SERVICE_AVAILABLE;
+	v.output.present = v.output.can_change = ALL;
+	v.output.level_permille = permille;
+	v.output.default_device = output;
+	v.output.device_count = 2;
+	v.output.devices[0].id = 3;
+	std::strcpy(v.output.devices[0].name, "Speakers"); // NOLINT
+	v.output.devices[1].id = 5;
+	std::strcpy(v.output.devices[1].name, "Headphones"); // NOLINT
+	v.input.present = v.input.can_change = ALL;
+	v.input.level_permille = 300;
+	v.input.default_device = 9;
+	v.input.device_count = 1;
+	v.input.devices[0].id = 9;
+	std::strcpy(v.input.devices[0].name, "Microphone"); // NOLINT
+	return v;
+}
+
+// Time for whatever might wrongly be sent.
+void settle() { QTest::qWait(60); }
+
+QList<quint32> last() {
+	const auto& a = PEER->actions.back();
+	return {static_cast<quint32>(a.target), a.change, a.direction, a.device, a.value};
+}
+
+constexpr quint32 LEVEL = SOPHIA_SERVICE_SET_LEVEL;
+constexpr quint32 MUTE = SOPHIA_SERVICE_SET_MUTE;
+constexpr quint32 CHOOSE = SOPHIA_SERVICE_SET_DEFAULT;
+constexpr quint32 OUT = SOPHIA_SERVICE_OUTPUT;
+constexpr quint32 IN = SOPHIA_SERVICE_INPUT;
+
+} // namespace
+
+void TestSophiaServices::sendsWhatWasShown() { // NOLINT
+	auto volume = SophiaVolume();
+	volume.setOutputLevel(0.5); // Nothing is shown yet.
+	start();
+	PEER->target = 40;
+	PEER->publish(sound(420));
+	QTRY_VERIFY(volume.outputCanSetLevel());
+	QVERIFY(volume.outputCanMute() && volume.outputCanChoose() && volume.inputCanSetLevel());
+	QCOMPARE(volume.outputDevices().size(), 2);
+	QCOMPARE(volume.outputDevices()[0].toMap()["name"].toString(), "Speakers");
+	settle();
+	QCOMPARE(PEER->actions.size(), 0);
+
+	const auto expect = [&](size_t count, const QList<quint32>& action) {
+		QTRY_COMPARE(PEER->actions.size(), count);
+		QCOMPARE(last(), action);
+		PEER->finish(SOPHIA_SERVICE_DONE);
+		settle();
+	};
+	auto changes = QSignalSpy(&volume, &SophiaVolume::changed);
+	volume.setOutputLevel(0.55);
+	expect(1, {40, LEVEL, OUT, 5, 550});
+	volume.setInputLevel(7);
+	expect(2, {40, LEVEL, IN, 9, 1000});
+	volume.setOutputMuted(true);
+	expect(3, {40, MUTE, OUT, 5, 1});
+	volume.setInputMuted(false);
+	expect(4, {40, MUTE, IN, 9, 0});
+	volume.setOutputDevice(3);
+	expect(5, {40, CHOOSE, OUT, 3, 0});
+
+	// Done, and still only the next object says what is so.
+	QCOMPARE(changes.count(), 0);
+	QCOMPARE(volume.outputLevel(), 0.42);
+	QCOMPARE(volume.outputMuted(), 0);
+	PEER->publish(sound(549));
+	QTRY_COMPARE(volume.outputLevel(), 0.549);
+
+	// Not a device of that direction, not a number, and a device without a control.
+	volume.setOutputDevice(9);
+	volume.setOutputLevel(qQNaN());
+	auto fixed = sound(549);
+	fixed.output.can_change = SOPHIA_SERVICE_MUTED;
+	PEER->publish(fixed);
+	QTRY_VERIFY(!volume.outputCanSetLevel() && volume.outputCanMute());
+	volume.setOutputLevel(0.1);
+	settle();
+	QCOMPARE(PEER->actions.size(), 5);
+}
+
+void TestSophiaServices::sendsOneAtATimeAndTheNewest() { // NOLINT
+	auto volume = SophiaVolume();
+	start();
+	PEER->publish(sound(420));
+	QTRY_VERIFY(volume.outputCanSetLevel());
+
+	volume.setOutputLevel(0.1);
+	QTRY_COMPARE(PEER->actions.size(), 1);
+	for (auto i = 2; i < 10; i++) volume.setOutputLevel(i / 10.0);
+	// Another control does not push the level out, nor the level it.
+	volume.setOutputMuted(true);
+	volume.setOutputLevel(0.95);
+	PEER->publish(sound(100));
+	QTRY_COMPARE(volume.outputLevel(), 0.1);
+	settle();
+	QCOMPARE(PEER->actions.size(), 1);
+
+	PEER->finish(SOPHIA_SERVICE_DONE);
+	QTRY_COMPARE(PEER->actions.size(), 2);
+	QCOMPARE(last(), (QList<quint32> {1, MUTE, OUT, 5, 1}));
+	settle();
+	QCOMPARE(PEER->actions.size(), 2);
+	PEER->finish(SOPHIA_SERVICE_DONE);
+	QTRY_COMPARE(PEER->actions.size(), 3);
+	QCOMPARE(last(), (QList<quint32> {1, LEVEL, OUT, 5, 950}));
+	PEER->finish(SOPHIA_SERVICE_DONE);
+	settle();
+	QCOMPARE(PEER->actions.size(), 3);
+}
+
+void TestSophiaServices::neverRepeats_data() { // NOLINT
+	QTest::addColumn<quint32>("refusal");
+	QTest::addColumn<int>("result");
+	QTest::newRow("refused") << 0U << static_cast<int>(SOPHIA_SERVICE_NOT_DONE);
+	QTest::newRow("failed") << 0U << static_cast<int>(SOPHIA_SERVICE_FAILED);
+	QTest::newRow("unknown") << 0U << static_cast<int>(SOPHIA_SERVICE_NOT_KNOWN);
+	QTest::newRow("EAGAIN") << static_cast<quint32>(SOPHIA_9P_EAGAIN) << 0;
+	QTest::newRow("ESTALE") << static_cast<quint32>(SOPHIA_9P_ESTALE) << 0;
+}
+
+void TestSophiaServices::neverRepeats() { // NOLINT
+	QFETCH(quint32, refusal);
+	QFETCH(int, result);
+	auto volume = SophiaVolume();
+	start();
+	PEER->publish(sound(420));
+	QTRY_VERIFY(volume.outputCanSetLevel());
+
+	PEER->refusal = refusal;
+	volume.setOutputLevel(0.8);
+	QTRY_COMPARE(PEER->actions.size(), 1);
+	if (refusal == 0) PEER->finish(result);
+	settle();
+	PEER->publish(sound(421));
+	QTRY_COMPARE(volume.outputLevel(), 0.421);
+	settle();
+	QCOMPARE(PEER->actions.size(), 1);
+
+	// The user may act again.
+	PEER->refusal = 0;
+	QVERIFY(volume.outputCanSetLevel());
+	volume.setOutputLevel(0.7);
+	QTRY_COMPARE(PEER->actions.size(), 2);
+	QCOMPARE(last()[4], 700);
+}
+
+void TestSophiaServices::withoutAGrantNothingCanChange() { // NOLINT
+	auto volume = SophiaVolume();
+	start();
+	PEER->publish(sound(420));
+	QTRY_VERIFY(volume.outputCanSetLevel());
+
+	PEER->refusal = SOPHIA_9P_EACCES;
+	volume.setOutputLevel(0.8);
+	volume.setOutputMuted(true);
+	QTRY_VERIFY(!volume.outputCanSetLevel());
+	QVERIFY(!volume.outputCanMute() && !volume.outputCanChoose() && !volume.inputCanSetLevel());
+	QVERIFY(!volume.inputCanMute() && !volume.inputCanChoose());
+	QVERIFY(volume.available());
+	QCOMPARE(volume.outputLevel(), 0.42);
+	PEER->publish(sound(430));
+	QTRY_COMPARE(volume.outputLevel(), 0.43);
+	volume.setOutputLevel(0.9);
+	settle();
+	QVERIFY(!volume.outputCanSetLevel());
+	QCOMPARE(PEER->actions.size(), 1);
+
+	// The same refusal for a control that the device has just lost is no such sign.
+	PEER->refusal = 0;
+	auto fixed = sound(430);
+	fixed.output.can_change = SOPHIA_SERVICE_MUTED;
+	PEER->publish(fixed);
+	QTRY_VERIFY(volume.outputCanMute());
+	QVERIFY(!volume.outputCanSetLevel());
+	PEER->refusal = EINVAL_9P;
+	volume.setOutputMuted(true);
+	QTRY_VERIFY(!volume.outputCanMute());
+	PEER->publish(sound(430));
+	QTRY_VERIFY(volume.outputCanSetLevel());
+}
+
+void TestSophiaServices::aLockDropsWhatWaits() { // NOLINT
+	auto volume = SophiaVolume();
+	start();
+	PEER->publish(sound(420));
+	QTRY_VERIFY(volume.outputCanSetLevel());
+	volume.setOutputLevel(0.1);
+	QTRY_COMPARE(PEER->actions.size(), 1);
+	volume.setOutputLevel(0.9);
+
+	PEER->locked = true;
+	PEER->publish(sound(421));
+	QTRY_VERIFY(!volume.available());
+	QVERIFY(!volume.outputCanSetLevel());
+	volume.setOutputLevel(0.8);
+	PEER->finish(SOPHIA_SERVICE_NOT_DONE);
+	settle();
+	PEER->locked = false;
+	PEER->publish(sound(422));
+	QTRY_VERIFY(volume.outputCanSetLevel());
+	settle();
+	QCOMPARE(PEER->actions.size(), 1);
+}
+
+void TestSophiaServices::goneDevicesGetNothing() { // NOLINT
+	auto volume = SophiaVolume();
+	start();
+	PEER->publish(sound(420));
+	QTRY_VERIFY(volume.outputCanSetLevel());
+	volume.setOutputLevel(0.1);
+	QTRY_COMPARE(PEER->actions.size(), 1);
+	volume.setOutputLevel(0.9); // For the headphones, which now go.
+
+	PEER->target = 2;
+	PEER->publish(sound(600, 3));
+	QTRY_COMPARE(volume.outputName(), "Speakers");
+	PEER->finish(SOPHIA_SERVICE_NOT_DONE);
+	settle();
+	QCOMPARE(PEER->actions.size(), 1);
+	volume.setOutputLevel(0.2);
+	QTRY_COMPARE(PEER->actions.size(), 2);
+	QCOMPARE(last(), (QList<quint32> {2, LEVEL, OUT, 3, 200}));
+}
+
+void TestSophiaServices::anotherProviderStartsAnew() { // NOLINT
+	auto volume = SophiaVolume();
+	start();
+	PEER->publish(sound(420));
+	QTRY_VERIFY(volume.outputCanSetLevel());
+	const auto target = volume.target();
+	volume.setOutputLevel(0.1);
+	QTRY_COMPARE(PEER->actions.size(), 1);
+	volume.setOutputLevel(0.9);
+
+	auto waiting = sophia_service_volume_facts {};
+	waiting.state = SOPHIA_SERVICE_WAITING;
+	PEER->publish(waiting);
+	QTRY_VERIFY(!volume.available());
+	PEER->finish(SOPHIA_SERVICE_NOT_KNOWN);
+	settle();
+	PEER->target = 2;
+	PEER->publish(sound(420));
+	QTRY_VERIFY(volume.outputCanSetLevel());
+	QVERIFY(volume.target() != target);
+	settle();
+	QCOMPARE(PEER->actions.size(), 1);
+
+	// With the connection gone there is nobody to ask.
+	QTest::ignoreMessage(QtWarningMsg, ENDED);
+	volume.setOutputLevel(0.3);
+	PEER->hangUp();
+	QTRY_VERIFY(!volume.outputCanSetLevel());
+	volume.setOutputLevel(0.4);
+	settle();
+}
+
+void TestSophiaServices::actsFromQml() { // NOLINT
+	auto engine = QQmlEngine();
+	auto component = QQmlComponent(&engine);
+	component.setData(
+	    "import QtQml\n"
+	    "import Quickshell.Services.Sophia\n"
+	    "QtObject {\n"
+	    "  property bool can: SophiaVolume.outputCanSetLevel && SophiaVolume.outputDevices.length === 2\n"
+	    "  function choose() { SophiaVolume.setOutputDevice(SophiaVolume.outputDevices[0].id) }\n"
+	    "}\n",
+	    QUrl()
+	);
+	auto object = std::unique_ptr<QObject>(component.create());
+	QVERIFY2(object != nullptr, qPrintable(component.errorString()));
+	start();
+	PEER->publish(sound(420));
+	QTRY_VERIFY(object->property("can").toBool());
+	QMetaObject::invokeMethod(object.get(), "choose");
+	QTRY_COMPARE(PEER->actions.size(), 1);
+	QCOMPARE(last(), (QList<quint32> {1, CHOOSE, OUT, 3, 0}));
 }
 
 QTEST_MAIN(TestSophiaServices);

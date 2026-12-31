@@ -332,8 +332,17 @@ allows ten seconds from launch to the end of negotiation. It then has its own
 connection and runs from the event loop, with no threads and no children. If
 that connection ends, the values become unavailable and the bar carries on. It
 does not sign in again. Being connected makes the providers sample, so grant
-only the services that the shell shows. It cannot change the volume, and it
-does not support `SOPHIA_SERVICE_9P_FD`.
+only the services that the shell shows. It does not support
+`SOPHIA_SERVICE_9P_FD`.
+
+**Volume controls, not yet run in a Session.** With `service-actions "volume"`
+in the profile, `SophiaVolume` can set a level, mute and choose the default
+device. Each change names the target and the device that were shown. One is
+outstanding at a time. Until it ends, only the newest one waits for each
+control, and what waits is dropped when the devices change or the screen locks.
+None is sent twice, whatever its result, and the properties follow only the next
+`volume` object. The contract does not tell a reader that it has no such grant.
+The first refusal does, and after it nothing can be changed.
 
 `src/sophia/test/services.cpp` runs both logins and the reader against a fake
 Session in the same process. It proves nothing about Sophia's own Session.
