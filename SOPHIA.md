@@ -123,11 +123,21 @@ instead. The flake lock was not changed.
 
 ## Results retained on 2026-12-31
 
+**Step 1, the offscreen render probe, passes.** `ProxiedWindow` has a second
+constructor that takes a `QQuickRenderControl`. A `ProxyWindowBase` whose
+`createQQuickWindow()` uses it is shown and reloaded as any other, so
+visibility and polish behave as before, and it is drawn only when asked:
+`grabWindow()` returns the picture from the software backend.
+`src/window/test/offscreenrender.cpp` renders a panel with one rectangle,
+compares pixels, changes the rectangle and compares again. It does not cover
+the incubation controller, a reload across generations, or a popup.
+
 Base: upstream `9b0f339b19057f4731bf3b48293307d7ef241671` merged into `sophia`.
 Qt 6.11.2.
 
 - Native Debug build with tests enabled: passed.
-- Qt offscreen and software CTest: **8 of 9 suites passed**, as on the
+- Qt offscreen and software CTest: **8 of 9 suites passed** (9 of 10 with
+  the new one), as on the
   September base. `TestPopupWindow::moveWithParent` still fails at
   `src/window/test/popupwindow.cpp:115`: actual x = 12, expected x = 20. Its
   cause is not established. Step 4 above characterizes it first.

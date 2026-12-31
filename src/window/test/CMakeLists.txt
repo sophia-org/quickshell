@@ -6,3 +6,4 @@ endfunction()
 
 qs_test(popupwindow popupwindow.cpp)
 qs_test(windowattached windowattached.cpp)
+qs_test(offscreenrender offscreenrender.cpp)

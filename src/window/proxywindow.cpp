@@ -629,6 +629,15 @@ QsQuickWindowBase::QsQuickWindowBase(QWindow* parent): QQuickWindow(parent) {
 	);
 }
 
+QsQuickWindowBase::QsQuickWindowBase(QQuickRenderControl* control): QQuickWindow(control) {
+	QObject::connect(
+	    this,
+	    &QQuickWindow::sceneGraphInitialized,
+	    this,
+	    &ProxiedWindow::onSceneGraphInitialized
+	);
+}
+
 void QsQuickWindowBase::onSceneGraphInitialized() {
 	for (auto& cb: SCENEGRAPH_INIT_CALLBACKS) {
 		cb(this);

@@ -12,6 +12,7 @@
 #include <qqmllist.h>
 #include <qqmlparserstatus.h>
 #include <qquickitem.h>
+#include <qquickrendercontrol.h>
 #include <qquickwindow.h>
 #include <qsurfaceformat.h>
 #include <qtmetamacros.h>
@@ -257,6 +258,8 @@ class QsQuickWindowBase: public QQuickWindow {
 
 public:
 	explicit QsQuickWindowBase(QWindow* parent = nullptr);
+	// Renders only through the control. The window is never drawn natively.
+	explicit QsQuickWindowBase(QQuickRenderControl* control);
 
 	static void callOnScenegraphInit(std::function<void(QQuickWindow*)> cb);
 
@@ -270,6 +273,9 @@ class ProxiedWindow: public QsQuickWindowBase {
 public:
 	explicit ProxiedWindow(ProxyWindowBase* proxy, QWindow* parent = nullptr)
 	    : QsQuickWindowBase(parent)
+	    , mProxy(proxy) {}
+	explicit ProxiedWindow(ProxyWindowBase* proxy, QQuickRenderControl* control)
+	    : QsQuickWindowBase(control)
 	    , mProxy(proxy) {}
 
 	[[nodiscard]] ProxyWindowBase* proxy() const { return this->mProxy; }
