@@ -137,6 +137,15 @@ instead. The flake lock was not changed.
 
 ## Results retained on 2026-12-31
 
+**Workspaces, not yet run in a Session.** The bar's connection already carries
+them: `Quickshell.Services.Sophia` has `SophiaWorkspaces.workspaces`, each with
+`name`, `active`, `occupied` and `urgent`. Sophia changes workspace only for a
+click that the user made on that workspace's own target, so there is no
+function for it. A `SophiaWorkspaceArea` laid over what shows a workspace makes
+that target. It lies above every other item, because Omarchy's bar covers each
+widget with one press handler, and no item sees the click. The wheel does
+nothing: it needs a permission that the bar does not have.
+
 **A popup as the bar's popout, not yet run in a Session.** `PopupWindow`
 anchored to the bar is shown as Sophia's one popout. The newest popup closes
 the one before it. Sophia opens a popout below the bar and keeps it on the

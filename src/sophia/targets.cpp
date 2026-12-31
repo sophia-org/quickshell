@@ -10,6 +10,8 @@
 #include <qquickwindow.h>
 #include <qrect.h>
 
+#include "services/workspaces.hpp"
+
 namespace qs::sophia {
 
 namespace {
@@ -20,7 +22,18 @@ void collect(QQuickItem* item, QRect clip, QList<Target>& out) {
 	// MouseArea has an `enabled` of its own that does not disable the item.
 	auto enabled = item->property("enabled").toBool();
 
-	if (enabled && item->acceptedMouseButtons() != Qt::NoButton) {
+	const auto* area = qobject_cast<const services::SophiaWorkspaceArea*>(item);
+	if (area != nullptr && area->workspace.id != 0 && area->workspace.action != 0) {
+		auto bounds = item->mapRectToScene(item->boundingRect()).toAlignedRect() & clip;
+		if (!bounds.isEmpty()) {
+			out.append({
+			    .item = item,
+			    .bounds = bounds,
+			    .workspace = area->workspace.id,
+			    .action = area->workspace.action,
+			});
+		}
+	} else if (enabled && item->acceptedMouseButtons() != Qt::NoButton) {
 		auto bounds = item->mapRectToScene(item->boundingRect()).toAlignedRect() & clip;
 		if (!bounds.isEmpty()) out.append({.item = item, .bounds = bounds});
 	}
@@ -44,6 +57,7 @@ void sendButton(QQuickWindow* window, QEvent::Type type, QPointF pos, Qt::MouseB
 QList<Target> collectTargets(QQuickWindow* window) {
 	auto out = QList<Target>();
 	collect(window->contentItem(), QRect(QPoint(0, 0), window->size()), out);
+	std::ranges::stable_partition(out, [](const auto& target) { return target.action == 0; });
 	return out;
 }
 

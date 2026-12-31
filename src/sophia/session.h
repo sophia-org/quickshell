@@ -20,6 +20,20 @@ struct qs_sophia_target {
 	uint64_t id;
 	int32_t x, y;
 	uint32_t width, height;
+	/* 0 for an item of our own. For a workspace, its action, and the id above is
+	 * the workspace's. Sophia acts on a click there, and the host hears nothing. */
+	uint64_t action;
+};
+
+enum { QS_SOPHIA_ACTIVE = 1, QS_SOPHIA_URGENT = 2, QS_SOPHIA_OCCUPIED = 4 };
+
+struct qs_sophia_workspace {
+	/* No action means that it cannot be chosen. */
+	uint64_t id, action;
+	uint32_t state;
+	/* UTF-8, without a zero at the end. */
+	const char* name;
+	uint32_t name_bytes;
 };
 
 struct qs_sophia_popout {
@@ -38,6 +52,8 @@ struct qs_sophia_host {
 	void (*granted)(void* self, uint32_t surface, uint32_t width, uint32_t height);
 	/* The popout with this id is refused, dismissed or taken away. */
 	void (*closed)(void* self, uint64_t id);
+	/* All workspaces of the bar's output. The names last for this call only. */
+	void (*workspaces)(void* self, const struct qs_sophia_workspace* list, uint32_t count);
 	/* Fill width * height premultiplied BGRA pixels. */
 	void (*paint)(void* self, uint32_t surface, uint8_t* pixels, uint32_t width, uint32_t height);
 	/* The clickable items of the pictures last painted, at most max, with those
@@ -51,7 +67,7 @@ struct qs_sophia_host {
 	    struct qs_sophia_target* out,
 	    uint32_t max
 	);
-	/* The target with this id was clicked in the picture of that generation. */
+	/* The item of our own with this id was clicked in the picture of that generation. */
 	void (*click)(void* self, uint64_t generation, uint64_t id);
 };
 

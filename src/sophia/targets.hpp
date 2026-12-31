@@ -4,6 +4,7 @@
 #include <qquickitem.h>
 #include <qquickwindow.h>
 #include <qrect.h>
+#include <qtypes.h>
 
 namespace qs::sophia {
 
@@ -13,10 +14,14 @@ struct Target {
 	QQuickItem* item = nullptr;
 	// In window coordinates, clipped to the window and to clipping ancestors.
 	QRect bounds;
+	// For a SophiaWorkspaceArea, what Sophia knows the workspace by.
+	quint64 workspace = 0;
+	quint64 action = 0;
 };
 
 // Visible, enabled items that accept a mouse button, in drawing order: a later
-// entry is drawn above an earlier one. Entries may cover each other.
+// entry is drawn above an earlier one. Entries may cover each other. The areas
+// for workspaces come last: shells lay press handlers over whole widgets.
 [[nodiscard]] QList<Target> collectTargets(QQuickWindow* window);
 
 // Deliver a left click at the centre of the item, as an activation.

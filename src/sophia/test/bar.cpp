@@ -25,6 +25,9 @@
 #include "../popup_window.hpp"
 #include "../session.h"
 
+// NOLINTNEXTLINE: the name that Qt generates
+extern void qml_register_types_Quickshell_Services_Sophia();
+
 using qs::sophia::SophiaPanelWindow;
 using qs::sophia::SophiaPopupWindow;
 
@@ -150,8 +153,9 @@ std::unique_ptr<SophiaPanelWindow> topBar(SophiaPanelWindow* old = nullptr) {
 }
 
 QQuickItem* addButton(ProxyWindowBase& panel, int x, const char* color, int width = 20) {
-	static auto engine = QQmlEngine(); // NOLINT
-	auto component = QQmlComponent(&engine);
+	// Not destroyed at exit, when Qt's own globals are gone already.
+	static auto* engine = new QQmlEngine(); // NOLINT
+	auto component = QQmlComponent(engine);
 	component.setData(
 	    "import QtQuick\nMouseArea {\n"
 	    "property int clicks: 0; property alias color: fill.color\n"
@@ -481,6 +485,64 @@ void TestSophiaBar::goneOrMisplacedPopup() { // NOLINT
 	nested.reset();
 	popup.reset();
 	QTRY_COMPARE(session.open, 0);
+}
+
+void TestSophiaBar::workspacesHaveTheirOwnTargets() { // NOLINT
+	qml_register_types_Quickshell_Services_Sophia();
+	auto panel = topBar();
+	auto engine = QQmlEngine();
+	auto component = QQmlComponent(&engine);
+	// As in Omarchy's bar, a press handler lies over the whole widget.
+	component.setData(
+	    "import QtQuick\nimport Quickshell.Services.Sophia\nItem {\n"
+	    "property int clicks: 0; width: 200; height: 20\n"
+	    "property string text: SophiaWorkspaces.workspaces.map(w =>"
+	    " w.name + (w.active ? '*' : '') + (w.occupied ? '+' : '') + (w.urgent ? '!' : '')).join(' ')\n"
+	    "Row { Repeater { model: SophiaWorkspaces.workspaces\n"
+	    "SophiaWorkspaceArea { required property var modelData; workspace: modelData\n"
+	    "width: 20; height: 20; Rectangle { anchors.fill: parent; color: 'red' } } } }\n"
+	    "MouseArea { anchors.fill: parent; onClicked: parent.clicks++ }\n}",
+	    QUrl()
+	);
+	auto* item = qobject_cast<QQuickItem*>(component.create());
+	QVERIFY2(item != nullptr, qPrintable(component.errorString()));
+	item->setParent(panel->contentItem());
+	item->setParentItem(panel->contentItem());
+	QTRY_COMPARE(session.targets.size(), 1);
+	const auto overlay = idAt(0);
+
+	// The first has the overlay's id. The third cannot be chosen.
+	auto list = std::array<qs_sophia_workspace, 3> {{
+	    {.id = overlay, .action = 7, .state = QS_SOPHIA_ACTIVE, .name = "1x", .name_bytes = 1},
+	    {.id = ~0ULL, .action = 8, .state = QS_SOPHIA_OCCUPIED, .name = "web", .name_bytes = 3},
+	    {.id = 5, .action = 0, .state = QS_SOPHIA_URGENT, .name = "3", .name_bytes = 1},
+	}};
+	auto& host = session.host;
+	host.workspaces(host.self, list.data(), list.size());
+	QCOMPARE(item->property("text").toString(), "1* web+ 3!");
+	auto target = [](int x) {
+		auto it = std::ranges::find(session.targets, x, &qs_sophia_target::x);
+		if (it == session.targets.end()) return std::pair<quint64, quint64>();
+		return std::pair<quint64, quint64>(it->id, it->action);
+	};
+	QTRY_COMPARE(target(0), std::pair(overlay, quint64(7)));
+	QCOMPARE(target(20), std::pair(~quint64(0), quint64(8)));
+	QCOMPARE(target(40), std::pair(overlay, quint64(0)));
+	QCOMPARE(session.targets.size(), 3);
+
+	// The rest of the overlay still works.
+	click(overlay);
+	QCOMPARE(item->property("clicks").toInt(), 1);
+
+	// New ids arrive though the picture stays the same.
+	list[0].id = 99;
+	host.workspaces(host.self, list.data(), list.size());
+	QTRY_COMPARE(target(0), std::pair(quint64(99), quint64(7)));
+
+	host.workspaces(host.self, nullptr, 0);
+	QCOMPARE(item->property("text").toString(), "");
+	QTRY_COMPARE(session.targets.size(), 1);
+	delete item;
 }
 
 QTEST_MAIN(TestSophiaBar);

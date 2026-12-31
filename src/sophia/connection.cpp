@@ -1,6 +1,7 @@
 #include "connection.hpp"
 #include <csignal>
 #include <cstring>
+#include <utility>
 
 #include <fcntl.h>
 #include <poll.h>
@@ -12,6 +13,7 @@
 #include <qquickwindow.h>
 #include <qrect.h>
 #include <qregion.h>
+#include <qset.h>
 #include <qsize.h>
 #include <qsocketnotifier.h>
 #include <qtenvironmentvariables.h>
@@ -27,6 +29,7 @@
 #include "panel_window.hpp"
 #include "popup_window.hpp"
 #include "services/client.hpp"
+#include "services/workspaces.hpp"
 #include "session.h"
 #include "targets.hpp"
 
@@ -271,6 +274,7 @@ bool SophiaConnection::start() {
 	    .self = this,
 	    .granted = &SophiaConnection::granted,
 	    .closed = &SophiaConnection::closed,
+	    .workspaces = &SophiaConnection::workspaces,
 	    .paint = &SophiaConnection::paint,
 	    .targets = &SophiaConnection::targets,
 	    .click = &SophiaConnection::click,
@@ -306,6 +310,7 @@ void SophiaConnection::turn() {
 	if (qs_sophia_turn() != 0) {
 		// Session restarts a component that exits.
 		qCritical() << "The Sophia session ended.";
+		services::WorkspaceFeed::instance()->set({});
 		this->quit(1);
 		return;
 	}
@@ -356,6 +361,24 @@ void SophiaConnection::closed(void* self, uint64_t id) {
 	popup->dismiss();
 }
 
+void SophiaConnection::workspaces(void* self, const qs_sophia_workspace* list, uint32_t count) {
+	auto* that = static_cast<SophiaConnection*>(self);
+	auto next = QList<services::SophiaWorkspace>();
+	for (uint32_t i = 0; i < count; i++) {
+		const auto& from = list[i]; // NOLINT
+		auto to = services::SophiaWorkspace();
+		to.name = QString::fromUtf8(from.name, from.name_bytes);
+		to.active = (from.state & QS_SOPHIA_ACTIVE) != 0;
+		to.occupied = (from.state & QS_SOPHIA_OCCUPIED) != 0;
+		to.urgent = (from.state & QS_SOPHIA_URGENT) != 0;
+		to.id = from.id;
+		to.action = from.action;
+		next.append(to);
+	}
+	// The targets carry the ids, which can change where the picture does not.
+	if (services::WorkspaceFeed::instance()->set(next) && that->bar != nullptr) that->bar->resend();
+}
+
 void SophiaConnection::paint(
     void* self,
     uint32_t surface,
@@ -397,9 +420,29 @@ void SophiaConnection::collect(uint32_t surface) {
 	// left of its own, as separate rectangles.
 	const auto found = collectTargets(window);
 	QRegion covered;
+	QSet<std::pair<quint64, quint64>> workspaces;
 	for (auto it = found.crbegin(); it != found.crend(); ++it) {
 		const auto visible = QRegion(it->bounds) - covered;
 		covered += it->bounds;
+		if (it->action != 0) {
+			// Sophia takes a workspace once in a picture.
+			if (visible.isEmpty() || workspaces.contains({it->workspace, it->action})) continue;
+			workspaces.insert({it->workspace, it->action});
+			const auto rect = *visible.begin();
+			places.append({
+			    .target = {
+			        .surface = surface,
+			        .id = it->workspace,
+			        .x = rect.x(),
+			        .y = rect.y(),
+			        .width = static_cast<uint32_t>(rect.width()),
+			        .height = static_cast<uint32_t>(rect.height()),
+			        .action = it->action,
+			    },
+			    .item = it->item,
+			});
+			continue;
+		}
 		auto part = 0;
 		for (const auto& rect: visible) {
 			places.append({
@@ -410,6 +453,7 @@ void SophiaConnection::collect(uint32_t surface) {
 			        .y = rect.y(),
 			        .width = static_cast<uint32_t>(rect.width()),
 			        .height = static_cast<uint32_t>(rect.height()),
+			        .action = 0,
 			    },
 			    .item = it->item,
 			});
@@ -453,7 +497,7 @@ void SophiaConnection::click(void* self, uint64_t generation, uint64_t id) {
 	auto* that = static_cast<SophiaConnection*>(self);
 
 	for (const auto& place: that->sent.value(generation)) {
-		if (place.target.id != id) continue;
+		if (place.target.id != id || place.target.action != 0) continue;
 		auto* window = that->window(place.target.surface);
 		if (window == nullptr) return;
 		// Sophia says which rectangle and never where in it, so its centre.

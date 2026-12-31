@@ -30,6 +30,11 @@ static struct {
 	unsigned count;
 	/* The last request, and the space given out. */
 	struct sophia_sf_allocation_request request;
+	struct sophia_sf_indicator_activate activate;
+	unsigned activations;
+	/* The object served next, and whether it is asked for. */
+	struct sophia_sf_record object;
+	int object_asked;
 	uint64_t next_allocation, bar, popout;
 	int bound_popout;
 	/* Pictures by resource id, the surface each belongs to, and the screen. */
@@ -71,13 +76,38 @@ static int fake_submit(
     uint64_t* ticket
 ) {
 	(void) s;
-	(void) count;
 	*ticket = 1;
+	if (r->header.kind == SOPHIA_SF_ACTION_ACK && count == 2) {
+		/* Session wants the request and its click to agree. */
+		const struct sophia_sf_action_ack* k = &r[0].value.action_ack;
+		const struct sophia_sf_indicator_activate* v = &r[1].value.indicator_activate;
+		CHECK(r[1].header.kind == SOPHIA_SF_INDICATOR_ACTIVATE && k->disposition == 1);
+		CHECK(v->event_id == k->event_id && v->indicator == k->target_id && v->action == k->action_id);
+		CHECK(v->output_id == k->output_id && v->connection_epoch == k->grant_connection_epoch);
+		CHECK(v->transaction > k->transaction);
+		fake.activate = *v;
+		fake.activations++;
+	} else CHECK(count == 1);
 	if (r->header.kind == SOPHIA_SF_ALLOCATION_REQUEST) fake.request = r->value.allocation_request;
 	if (r->header.kind == SOPHIA_SF_ACTION_ACK) {
 		fake.acks++;
 		fake.stale += r->value.action_ack.disposition == 2;
 	}
+	return 0;
+}
+static int fake_object(struct sophia_ss* s, uint16_t kind, uint64_t version, uint64_t qid) {
+	(void) s;
+	(void) version;
+	(void) qid;
+	CHECK(kind == fake.object.header.kind && !fake.object_asked);
+	fake.object_asked = 1;
+	return 0;
+}
+static int fake_object_result(struct sophia_ss* s, const struct sophia_sf_record** o) {
+	(void) s;
+	CHECK(fake.object_asked);
+	fake.object_asked = 0;
+	*o = &fake.object;
 	return 0;
 }
 static int fake_ready(const struct sophia_ss_panel* p) {
@@ -180,7 +210,7 @@ fake_commit(struct sophia_ss_panel* p, const struct sophia_sft_commit* v, uint64
 	const uint64_t bar = c->placements[0].resource_id;
 	const uint64_t popout = c->surface_count == 2 ? c->placements[1].resource_id : 0;
 	const uint64_t gone = v->has_retire ? v->retire.resource_id : 0;
-	int i;
+	int i, j;
 	(void) p;
 	*ticket = 1;
 	CHECK(fake.credit && c->surface_count == c->placement_count);
@@ -194,6 +224,10 @@ fake_commit(struct sophia_ss_panel* p, const struct sophia_sft_commit* v, uint64
 	for (i = 0; i < c->target_count; i++) {
 		CHECK(c->targets[i].surface_index < c->surface_count);
 		if (i) CHECK(c->targets[i].surface_index >= c->targets[i - 1].surface_index);
+		for (j = 0; j < i; j++)
+			CHECK(c->targets[i].target_id != c->targets[j].target_id
+			      || c->targets[i].target_generation != c->targets[j].target_generation
+			      || c->targets[i].action_id != c->targets[j].action_id);
 	}
 	fake.frame = *v;
 	fake.credit = 0;
@@ -214,6 +248,8 @@ static int fake_retire(
 
 #define sophia_ss_limits fake_limits
 #define sophia_ss_submit fake_submit
+#define sophia_ss_object fake_object
+#define sophia_ss_object_result fake_object_result
 #define sophia_ss_panel_ready fake_ready
 #define sophia_ss_panel_bind fake_bind
 #define sophia_ss_panel_popout fake_popout
@@ -230,6 +266,10 @@ static int fake_retire(
 static struct {
 	unsigned granted[2], painted[2], clicks;
 	uint64_t closed, clicked;
+	/* The workspaces heard of, and the one to put in the bar. */
+	unsigned lists, count;
+	struct qs_sophia_workspace first, area;
+	char name[33];
 } seen;
 
 static void on_granted(void* self, uint32_t surface, uint32_t width, uint32_t height) {
@@ -251,6 +291,14 @@ on_paint(void* self, uint32_t surface, uint8_t* pixels, uint32_t width, uint32_t
 	(void) height;
 	seen.painted[surface]++;
 }
+static void on_workspaces(void* self, const struct qs_sophia_workspace* list, uint32_t count) {
+	(void) self;
+	seen.lists++;
+	seen.count = count;
+	if (!count) return;
+	seen.first = list[0];
+	snprintf(seen.name, sizeof seen.name, "%.*s", (int) list[0].name_bytes, list[0].name);
+}
 static uint32_t on_targets(
     void* self,
     uint64_t version,
@@ -263,9 +311,12 @@ static uint32_t on_targets(
 	(void) version;
 	(void) shown;
 	(void) max;
-	out[0] = (struct qs_sophia_target) {POPOUT, 20, 0, 0, 5, 5};
-	out[popout ? 1 : 0] = (struct qs_sophia_target) {BAR, 10, 0, 0, 5, 5};
-	return popout ? 2 : 1;
+	uint32_t n = 0;
+	if (popout) out[n++] = (struct qs_sophia_target) {POPOUT, 20, 0, 0, 5, 5, 0};
+	out[n++] = (struct qs_sophia_target) {BAR, 10, 0, 0, 5, 5, 0};
+	if (seen.area.id)
+		out[n++] = (struct qs_sophia_target) {BAR, seen.area.id, 10, 0, 5, 5, seen.area.action};
+	return n;
 }
 static void on_click(void* self, uint64_t version, uint64_t id) {
 	(void) self;
@@ -308,6 +359,7 @@ static void settle(int answers) {
 	int i;
 	for (i = 0; i < 40; i++) {
 		CHECK(!deliver());
+		CHECK(!fetch());
 		CHECK(advance() >= 0);
 		if (answers && fake.request.operation)
 			answer(fake.request.operation == RELEASE ? RELEASED : GRANTED);
@@ -488,10 +540,93 @@ static void refused(void) {
 	fake.next_allocation += 100;
 }
 
+static void serve(uint64_t version, unsigned count, const struct sophia_sf_indicator_entry* list) {
+	static uint8_t rows[46 + 4 * 66];
+	const struct sophia_sf_indicator_output_status status = {7, 0, {(const uint8_t*) "tile", 4}};
+	struct sophia_sf_indicators* v = &fake.object.value.indicators;
+	struct sophia_sf_object_published* p;
+	unsigned i;
+	CHECK(!sophia_sf_indicator_status_encode(rows, &status));
+	for (i = 0; i < count; i++)
+		CHECK(!sophia_sf_indicator_entry_encode(rows + 46 + i * 66, &list[i]));
+	fake.object.header.kind = SOPHIA_SF_INDICATORS;
+	*v = (struct sophia_sf_indicators) {0};
+	v->generation = version;
+	v->status_count = 1;
+	v->indicator_count = (uint16_t) count;
+	v->rows = rows;
+	v->rows_bytes = 46 + (size_t) count * 66;
+	p = &push(SOPHIA_SF_OBJECT_PUBLISHED)->value.object_published;
+	p->object_kind = SOPHIA_SF_INDICATORS;
+	p->generation = version;
+}
+static void invoke_workspace(uint64_t id, uint64_t act) {
+	struct sophia_sf_action* a;
+	action(fake.bar, id, INVOKED);
+	a = &fake.events[fake.count - 1].value.action;
+	a->output_id = 7;
+	a->grant_connection_epoch = 3;
+	a->target_generation = 2;
+	a->action_id = act;
+}
+
+static void reads_workspaces(void) {
+	const uint16_t state = QS_SOPHIA_ACTIVE | QS_SOPHIA_OCCUPIED;
+	/* The second is on another output. */
+	const struct sophia_sf_indicator_entry list[] = {
+	    {7, 10, 1, 0, state, {(const uint8_t*) "web", 3}},
+	    {8, 11, 2, 1, 0, {(const uint8_t*) "2", 1}}
+	};
+	const unsigned clicks = seen.clicks, stale = fake.stale;
+
+	/* Not before the output is known. */
+	outputs.output_count = 0;
+	serve(4, 2, list);
+	CHECK(!deliver() && !fetch() && !fake.object_asked);
+	outputs.output_count = 1;
+	settle(1);
+	CHECK(seen.lists == 1 && seen.count == 1 && !strcmp(seen.name, "web"));
+	CHECK(seen.first.id == 10 && seen.first.action == 1 && seen.first.state == state);
+
+	/* Its id and action are those of an item of our own. */
+	seen.area = seen.first;
+	qs_sophia_dirty(BAR);
+	settle(1);
+	CHECK(shown_count == 2);
+	invoke_workspace(10, 1);
+	settle(1);
+	CHECK(fake.activations == 1 && fake.activate.snapshot_generation == 4);
+	CHECK(fake.activate.indicator == 10 && fake.activate.output_id == 7);
+	CHECK(seen.clicks == clicks && fake.stale == stale);
+	action(fake.bar, 10, INVOKED);
+	settle(1);
+	CHECK(seen.clicks == clicks + 1 && seen.clicked == 10 && fake.activations == 1);
+
+	/* Another action is not the one on screen. */
+	invoke_workspace(10, 5);
+	settle(1);
+	CHECK(fake.activations == 1 && fake.stale == stale + 1 && seen.clicks == clicks + 1);
+
+	/* The newest set counts, and may be empty. */
+	serve(5, 0, list);
+	invoke_workspace(10, 1);
+	CHECK(!deliver());
+	CHECK(fake.activations == 2 && fake.activate.snapshot_generation == 4);
+	settle(1);
+	CHECK(seen.lists == 2 && !seen.count);
+	invoke_workspace(10, 1);
+	settle(1);
+	CHECK(fake.activations == 3 && fake.activate.snapshot_generation == 5);
+	seen.area.id = 0;
+	qs_sophia_dirty(BAR);
+	settle(1);
+}
+
 int main(void) {
 	host = (struct qs_sophia_host) {
 	    .granted = on_granted,
 	    .closed = on_closed,
+	    .workspaces = on_workspaces,
 	    .paint = on_paint,
 	    .targets = on_targets,
 	    .click = on_click
@@ -501,10 +636,12 @@ int main(void) {
 	fake.limits.max_margin_logical = 64;
 	thickness = THICKNESS;
 	outputs.output_count = 1;
+	outputs.outputs[0].output_id = 7;
 	outputs.outputs[0].local_width = WIDTH;
 	outputs.outputs[0].scale_numerator = outputs.outputs[0].scale_denominator = 1;
 	unasked_results();
 	opens_and_closes();
+	reads_workspaces();
 	switches();
 	press_outside();
 	taken_away();

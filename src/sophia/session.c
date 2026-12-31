@@ -49,6 +49,8 @@ static uint64_t retry_at, asked_until, next_transaction = 2, next_picture = 1;
 static uint64_t generation = 1, shown_generation, shown_epoch;
 static struct qs_sophia_target frame_targets[MAX_TARGETS], shown_targets[MAX_TARGETS];
 static uint32_t frame_count, shown_count;
+/* The set of workspaces that the host has. */
+static uint64_t workspaces_generation;
 static volatile sig_atomic_t interrupted;
 /* The frame that Session is deciding on, or one with no pictures. */
 static struct picture* frame[SURFACES];
@@ -144,11 +146,17 @@ static int took(int status, uint64_t ticket) {
 	if (!status) tickets[ticket_count++] = ticket;
 	return !status || status == SOPHIA_9P_BUSY ? status : fail("a record was not valid");
 }
-static int send_record(struct sophia_sf_record* r) {
-	uint64_t ticket;
-	int status = sophia_ss_submit(&session, r, 1, &ticket);
-	return took(status, ticket);
+/* All of them or none. */
+static int send_records(const struct sophia_sf_record* r, uint32_t count) {
+	uint64_t ticket = 0;
+	uint32_t i;
+	int status = sophia_ss_submit(&session, r, count, &ticket);
+	if (status) return took(status, ticket);
+	for (i = 0; i < count; i++)
+		if (took(0, ticket + i)) return -1;
+	return 0;
 }
+static int send_record(const struct sophia_sf_record* r) { return send_records(r, 1); }
 static int check_tickets(void) {
 	unsigned i = 0;
 	while (i < ticket_count) {
@@ -176,11 +184,19 @@ static struct picture* named(uint64_t id, uint64_t version) {
 	return NULL;
 }
 
-static int is_shown(uint32_t surface, uint64_t id) {
+/* A workspace's id is Sophia's, and may equal one of our own. The generation
+ * keeps the two apart, as each is only ever used for one kind. */
+static uint64_t target_generation(const struct qs_sophia_target* t) { return t->action ? 2 : 1; }
+static uint64_t target_action(const struct qs_sophia_target* t) { return t->action ? t->action : 1; }
+static const struct qs_sophia_target* shown(uint32_t surface, const struct sophia_sf_action* a) {
 	uint32_t i;
-	for (i = 0; i < shown_count; i++)
-		if (shown_targets[i].surface == surface && shown_targets[i].id == id) return 1;
-	return 0;
+	for (i = 0; i < shown_count; i++) {
+		const struct qs_sophia_target* t = &shown_targets[i];
+		if (t->surface == surface && t->id == a->target_id
+		    && target_generation(t) == a->target_generation && target_action(t) == a->action_id)
+			return t;
+	}
+	return NULL;
 }
 static int same_site(const allocation* a, uint64_t id, uint64_t version) {
 	return id && a->allocation_id == id && a->allocation_generation == version;
@@ -196,22 +212,22 @@ static void popout_closed(uint64_t id) {
 
 static int click(const struct sophia_sf_action* a) {
 	static uint64_t last_click;
-	struct sophia_sf_record r = {0};
-	struct sophia_sf_action_ack* k = &r.value.action_ack;
+	struct sophia_sf_record r[2] = {0};
+	struct sophia_sf_action_ack* k = &r[0].value.action_ack;
 	const int popout = granted_popout && !popout_dismissed
 	                && same_site(&sites[POPOUT], a->allocation_id, a->allocation_generation);
 	const int bar = same_site(&sites[BAR], a->allocation_id, a->allocation_generation);
 	/* A press outside the popout. Session takes the space back by itself. */
 	const int dismissed = popout && a->kind == DISMISSED;
+	const struct qs_sophia_target* target = shown(popout ? POPOUT : BAR, a);
 	const int accepted = (bar || popout) && shown_generation
 	                  && a->candidate_generation == shown_generation
 	                  && a->presentation_epoch == shown_epoch && a->interaction_generation == 1
-	                  && is_shown(popout ? POPOUT : BAR, a->target_id)
-	                  && a->target_generation == 1 && a->action_id == 1 && a->kind == INVOKED && !a->reason
-	                  && a->event_id > last_click;
+	                  && target && a->kind == INVOKED && !a->reason && a->event_id > last_click;
+	const int workspace = accepted && target->action;
 	int status;
 	if (a->kind == CANCELLED) return 0; /* Session withdrew it. */
-	r.header.kind = SOPHIA_SF_ACTION_ACK;
+	r[0].header.kind = SOPHIA_SF_ACTION_ACK;
 	*k = (struct sophia_sf_action_ack) {next_transaction,
 	                                    a->grant_connection_epoch,
 	                                    a->grant_content_epoch,
@@ -227,8 +243,18 @@ static int click(const struct sophia_sf_action* a) {
 	                                    a->action_id,
 	                                    a->event_id,
 	                                    accepted || dismissed ? 1 : 2};
-	if ((status = send_record(&r)) != 0) return status;
-	next_transaction++;
+	/* Sophia takes the request for a workspace only with the click that made it. */
+	r[1].header.kind = SOPHIA_SF_INDICATOR_ACTIVATE;
+	r[1].value.indicator_activate =
+	    (struct sophia_sf_indicator_activate) {next_transaction + 1,
+	                                           a->grant_connection_epoch,
+	                                           workspaces_generation,
+	                                           a->output_id,
+	                                           a->target_id,
+	                                           a->action_id,
+	                                           a->event_id};
+	if ((status = send_records(r, workspace ? 2 : 1)) != 0) return status;
+	next_transaction += workspace ? 2 : 1;
 	if (a->event_id > last_click) last_click = a->event_id;
 	if (dismissed) {
 		fputs("quickshell-sophia: a press outside closes the popout\n", stderr);
@@ -242,7 +268,7 @@ static int click(const struct sophia_sf_action* a) {
 	    (unsigned long long) a->target_id,
 	    accepted ? "accepted" : "stale"
 	);
-	if (accepted) host.click(host.self, shown_generation, a->target_id);
+	if (accepted && !workspace) host.click(host.self, shown_generation, a->target_id);
 	return 0;
 }
 
@@ -371,6 +397,15 @@ static int event(const struct sophia_sf_record* e) {
 		p->use = FREE;
 		return 0;
 	case SOPHIA_SF_ACTION: return click(&e->value.action);
+	case SOPHIA_SF_INDICATOR_ACTIVATION_OUTCOME:
+		if (e->value.indicator_activation_outcome.status)
+			fprintf(
+			    stderr,
+			    "quickshell-sophia: workspace not changed, status %u reason %u\n",
+			    e->value.indicator_activation_outcome.status,
+			    e->value.indicator_activation_outcome.reason
+			);
+		return 0;
 	case SOPHIA_SFT_OUTCOME: return frame_outcome(&e->value.frame.outcome);
 	case SOPHIA_SFT_REFUSED:
 		if (e->value.frame.refused.request_kind != SOPHIA_SFT_COMMIT)
@@ -381,6 +416,28 @@ static int event(const struct sophia_sf_record* e) {
 		return 0;
 	default: return 0;
 	}
+}
+
+static int workspaces(const struct sophia_sf_indicators* v) {
+	enum { MOST = 256, STATUS_BYTES = 46, ENTRY_BYTES = 66 };
+	static struct qs_sophia_workspace list[MOST];
+	const uint8_t* row = v->rows + (size_t) v->status_count * STATUS_BYTES;
+	uint32_t i, count = 0;
+	for (i = 0; i < v->indicator_count && i < MOST; i++, row += ENTRY_BYTES) {
+		struct sophia_sf_indicator_entry e;
+		if (sophia_sf_indicator_entry_decode(row, &e)) return fail("a workspace was not valid");
+		if (e.output_id != outputs.outputs[0].output_id) continue;
+		list[count++] = (struct qs_sophia_workspace) {
+		    e.indicator,
+		    e.action,
+		    e.state_bits,
+		    (const char*) e.label.data,
+		    e.label.size
+		};
+	}
+	workspaces_generation = v->generation;
+	host.workspaces(host.self, list, count);
+	return 0;
 }
 
 static int fetch(void) {
@@ -397,9 +454,13 @@ static int fetch(void) {
 			outputs = o->value.outputs;
 			if (outputs.output_count != 1) return fail("this profile needs exactly one output");
 		}
+		if (!status && o->header.kind == SOPHIA_SF_INDICATORS && workspaces(&o->value.indicators))
+			return -1;
 	}
 	for (kind = SOPHIA_SF_LIMITS; kind <= SOPHIA_SF_FOCUSED_LABELS; kind++) {
 		if (!objects[kind].due) continue;
+		/* Which workspaces are ours depends on the output. */
+		if (kind == SOPHIA_SF_INDICATORS && !outputs.output_count) continue;
 		status =
 		    sophia_ss_object(&session, (uint16_t) kind, objects[kind].generation, objects[kind].qid);
 		if (status == SOPHIA_9P_BUSY) return 0;
@@ -513,8 +574,8 @@ static int commit(struct picture* bar, struct picture* popout) {
 			c->targets[n] = (struct sophia_sf_content_target) {(uint16_t) surface,
 			                                                   1,
 			                                                   found[i].id,
-			                                                   1,
-			                                                   1,
+			                                                   target_generation(&found[i]),
+			                                                   target_action(&found[i]),
 			                                                   found[i].x,
 			                                                   found[i].y,
 			                                                   found[i].width,

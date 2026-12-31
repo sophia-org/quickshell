@@ -74,6 +74,7 @@ private:
 
 	static void granted(void* self, uint32_t surface, uint32_t width, uint32_t height);
 	static void closed(void* self, uint64_t id);
+	static void workspaces(void* self, const qs_sophia_workspace* list, uint32_t count);
 	static void
 	paint(void* self, uint32_t surface, uint8_t* pixels, uint32_t width, uint32_t height);
 	static uint32_t targets(

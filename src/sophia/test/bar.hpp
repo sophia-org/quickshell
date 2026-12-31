@@ -20,4 +20,5 @@ private slots:
 	void closedPopupHides();
 	void resizedPopupOpensAgain();
 	void goneOrMisplacedPopup();
+	void workspacesHaveTheirOwnTargets();
 };
