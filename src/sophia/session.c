@@ -21,7 +21,7 @@
 
 enum { MSIZE = 8192, QUEUE = 65536, OBJECTS = 65536, REPLY_MS = 5000, RETRY_MS = 1000 };
 enum { CREATE = 1 };
-enum { GRANTED = 1 };
+enum { GRANTED = 1, INVALIDATED = 4 };
 enum { PREPARED = 1, PRESENTED = 2 };
 enum { MAX_TARGETS = 64 };
 
@@ -215,9 +215,21 @@ static int click(const struct sophia_sf_action* a) {
 }
 
 static int allocated(const allocation* a) {
+	if (a->status == INVALIDATED || !asked.operation
+	    || asked.allocation_request_id != a->allocation_request_id)
+	{
+		/* Not asked for. Only the loss of its own space ends the bar. */
+		if (site.allocation_id && a->allocation_id == site.allocation_id)
+			return fail("Session took back the bar");
+		fprintf(
+		    stderr,
+		    "quickshell-sophia: ignored a result for allocation %llu status %u\n",
+		    (unsigned long long) a->allocation_id,
+		    a->status
+		);
+		return 0;
+	}
 	retry_at = 0;
-	if (!asked.operation || asked.allocation_request_id != a->allocation_request_id)
-		return fail("Session took back the bar, or answered no request");
 	if (a->status != GRANTED) return fail("Session refused the bar its space");
 	site = *a;
 	asked.operation = 0;
