@@ -123,6 +123,14 @@ instead. The flake lock was not changed.
 
 ## Results retained on 2026-12-31
 
+**Targets and clicks without a connection.** `src/sophia/` (CMake option
+`-DSOPHIA=ON`, off by default) collects a window's clickable items with
+their bounds and turns an activation into a left click at an item's centre.
+Its test covers hidden, disabled, nested, off-window and partly visible
+items, the limit, and a click that reaches a `MouseArea`. It does not yet
+respect clipping by an ancestor or an item covered by another. Nothing
+connects it to Sophia yet.
+
 **Step 1, the offscreen render probe, passes.** `ProxiedWindow` has a second
 constructor that takes a `QQuickRenderControl`. A `ProxyWindowBase` whose
 `createQQuickWindow()` uses it is shown and reloaded as any other, so
