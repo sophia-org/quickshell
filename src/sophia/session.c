@@ -34,6 +34,7 @@ typedef struct sophia_sf_allocation_result allocation;
 
 static struct qs_sophia_host host;
 static struct sophia_9p_client role, relay;
+static struct sophia_la_client auth;
 static struct sophia_session_pins pins = {{-1, -1}};
 static struct sophia_ss session;
 static struct sophia_ss_panel panel;
@@ -79,7 +80,6 @@ static long number(const char* name, long least) {
 
 static int login(uint32_t* root) {
 	static unsigned char relay_storage[9 * 4096];
-	static struct sophia_la_client auth;
 	struct sophia_desktop_endpoint endpoint;
 	struct sophia_desktop_connection connection = {.fd = -1};
 	const long channel = number("SOPHIA_LAUNCH_AUTH_FD", 3);
@@ -483,6 +483,8 @@ void qs_sophia_private(void) {
 
 void qs_sophia_interrupt(void) { interrupted = 1; }
 
+int qs_sophia_interrupted(void) { return interrupted != 0; }
+
 int qs_sophia_start(const struct qs_sophia_host* h) {
 	const size_t bytes = sophia_ss_storage_bytes(MSIZE, QUEUE);
 	struct sophia_ss_config config = {
@@ -505,6 +507,8 @@ int qs_sophia_start(const struct qs_sophia_host* h) {
 	running = 1;
 	return sophia_ss_poll_fd(&session);
 }
+
+const struct sophia_la_client* qs_sophia_login(void) { return &auth; }
 
 short qs_sophia_events(void) { return running ? sophia_ss_poll_events(&session) : 0; }
 

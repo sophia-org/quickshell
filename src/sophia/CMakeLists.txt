@@ -9,6 +9,9 @@ qt_add_library(quickshell-sophia STATIC
 )
 target_link_libraries(quickshell-sophia PRIVATE PkgConfig::sophia-desktop)
 
+add_subdirectory(services)
+target_link_libraries(quickshell-sophia PRIVATE quickshell-service-sophia)
+
 add_library(quickshell-sophia-init OBJECT init.cpp)
 
 target_link_libraries(quickshell-sophia PRIVATE Qt::Core Qt::Gui Qt::Quick Qt::Qml quickshell-window quickshell-core)

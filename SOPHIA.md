@@ -281,3 +281,23 @@ no new targets, but the check at delivery still applies.
 `QS_MAX_PROCESSES` bounds starts within two seconds, not the number of
 children: a child that stays gives its place back. Detached processes are not
 counted. A shell's long-lived children therefore count against the 24 tasks.
+
+**Host services.** `src/sophia/services/` reads processor, memory, battery,
+volume and network facts from Sophia's
+[services role](https://github.com/sophia-org/sophia/blob/master/docs/sophia-service-files.md).
+`import Quickshell.Services.Sophia` gives the singletons `SophiaSystem`,
+`SophiaBattery`, `SophiaVolume` and `SophiaNetwork`. Each has `available`, which
+is false without a grant or a provider, during a lock, and on a host that cannot
+supply the service. An unknown number is -1, never 0.
+
+The reader starts when Session sets `SOPHIA_SERVICE_9P_SOCKET`. It signs in on
+the launch channel as soon as the bar's own login is done, because Session
+allows ten seconds from launch to the end of negotiation. It then has its own
+connection and runs from the event loop, with no threads and no children. If
+that connection ends, the values become unavailable and the bar carries on. It
+does not sign in again. Being connected makes the providers sample, so grant
+only the services that the shell shows. It cannot change the volume, and it
+does not support `SOPHIA_SERVICE_9P_FD`.
+
+`src/sophia/test/services.cpp` runs both logins and the reader against a fake
+Session in the same process. It proves nothing about Sophia's own Session.

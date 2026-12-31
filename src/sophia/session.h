@@ -10,6 +10,8 @@
 extern "C" {
 #endif
 
+struct sophia_la_client;
+
 struct qs_sophia_target {
 	/* Not zero. The same item keeps its id, and an id is never used again. */
 	uint64_t id;
@@ -37,9 +39,12 @@ struct qs_sophia_host {
 void qs_sophia_private(void);
 /* Give up a sign-in that is still going on. Safe in a signal handler. */
 void qs_sophia_interrupt(void);
+int qs_sophia_interrupted(void);
 /* Sign in with the descriptors that Session's launcher supplied. Blocks for
  * at most a few seconds. Returns the descriptor to watch, or -1. */
 int qs_sophia_start(const struct qs_sophia_host* host);
+/* The completed login, for a second one on the same launch channel. */
+const struct sophia_la_client* qs_sophia_login(void);
 /* poll(2) events wanted on that descriptor, and milliseconds until a turn is
  * due without any. */
 short qs_sophia_events(void);

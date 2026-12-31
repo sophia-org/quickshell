@@ -48,6 +48,7 @@ private:
 	void quit(int code);
 	void turn();
 	void onFrame(const QImage& image);
+	void collect();
 	quint64 idFor(QQuickItem* item, qsizetype part);
 
 	static void granted(void* self, uint32_t width, uint32_t height);
@@ -60,7 +61,7 @@ private:
 	QPointer<SophiaPanelWindow> bar;
 	QSize grant;
 	QImage picture;
-	// The places of the picture last painted, topmost first, and those of the
+	// The places of the current picture, topmost first, and those of the
 	// pictures sent.
 	QList<Place> painted;
 	QHash<quint64, QList<Place>> sent;

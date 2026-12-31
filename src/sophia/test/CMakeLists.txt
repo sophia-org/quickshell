@@ -5,3 +5,7 @@ add_test(NAME sophiatargets WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" COMM
 add_executable(sophiapanel panel.cpp)
 target_link_libraries(sophiapanel PRIVATE Qt::Quick Qt::Test quickshell-sophia quickshell-window quickshell-core quickshell-ui quickshell-io)
 add_test(NAME sophiapanel WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" COMMAND $<TARGET_FILE:sophiapanel>)
+
+add_executable(sophiaservices services.cpp)
+target_link_libraries(sophiaservices PRIVATE Qt::Qml Qt::Test PkgConfig::sophia-desktop quickshell-service-sophia)
+add_test(NAME sophiaservices WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}" COMMAND $<TARGET_FILE:sophiaservices>)

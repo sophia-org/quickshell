@@ -22,6 +22,7 @@
 #include "../core/generation.hpp"
 #include "../window/panelinterface.hpp"
 #include "panel_window.hpp"
+#include "services/client.hpp"
 #include "session.h"
 #include "targets.hpp"
 
@@ -65,6 +66,7 @@ void SophiaConnection::quit(int code) {
 	this->timer.stop();
 	if (this->readable != nullptr) this->readable->setEnabled(false);
 	if (this->writable != nullptr) this->writable->setEnabled(false);
+	services::ServicesClient::instance()->stop();
 	qs_sophia_stop();
 	// Quickshell's own way out, as for its kill command.
 	auto* generation = EngineGeneration::currentGeneration();
@@ -121,6 +123,7 @@ void SophiaConnection::choose() {
 		if (!this->hasBar) return;
 		this->hasBar = false;
 		this->picture = QImage();
+		this->painted.clear();
 		qs_sophia_dirty();
 		this->turn();
 		return;
@@ -145,9 +148,19 @@ bool SophiaConnection::start() {
 
 	auto fd = qs_sophia_start(&host);
 	if (fd < 0) {
+		if (qs_sophia_interrupted() != 0) {
+			this->quit(0);
+			return false;
+		}
 		qCritical() << "Could not sign in to Sophia as the bar.";
 		this->quit(1);
 		return false;
+	}
+
+	// Session supplies this when the bar may read host services.
+	const auto path = qEnvironmentVariable("SOPHIA_SERVICE_9P_SOCKET");
+	if (!path.isEmpty()) {
+		services::ServicesClient::instance()->start(path, qs_sophia_login());
 	}
 
 	this->readable = new QSocketNotifier(fd, QSocketNotifier::Read, this);
@@ -172,9 +185,16 @@ void SophiaConnection::turn() {
 }
 
 void SophiaConnection::onFrame(const QImage& image) {
-	// Before the grant, or before the panel took its size, there is another to come.
-	if (image.size() != this->grant) return;
+	if (image.size() != this->grant) {
+		// Before the grant, or before the panel took its size, there is another to
+		// come. A scaled picture would never fit.
+		if (this->grant.isValid() && image.devicePixelRatio() != 1) {
+			qWarning() << "The bar's picture is scaled and cannot be shown:" << image.size();
+		}
+		return;
+	}
 	this->picture = image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+	this->collect();
 	qs_sophia_dirty();
 	this->turn();
 }
@@ -196,7 +216,6 @@ void SophiaConnection::paint(void* self, uint8_t* pixels, uint32_t width, uint32
 	// is what Sophia takes. A picture of another size is cut or padded: the
 	// panel draws again at the granted size.
 	std::memset(pixels, 0, row * height);
-	that->painted.clear();
 	if (picture.isNull()) return;
 
 	const auto rows = qMin(static_cast<int>(height), picture.height());
@@ -204,22 +223,25 @@ void SophiaConnection::paint(void* self, uint8_t* pixels, uint32_t width, uint32
 	for (auto y = 0; y < rows; y++) {
 		std::memcpy(pixels + row * static_cast<size_t>(y), picture.constScanLine(y), bytes);
 	}
+}
 
-	if (that->bar == nullptr || that->bar->backingWindow() == nullptr) return;
+void SophiaConnection::collect() {
+	this->painted.clear();
+	if (this->bar == nullptr || this->bar->backingWindow() == nullptr) return;
 
 	// Sophia refuses a picture whose targets overlap, and Qt's items nest. The
 	// item drawn on top keeps its whole rectangle; one beneath keeps what is
 	// left of its own, as separate rectangles.
-	const auto found = collectTargets(that->bar->backingWindow());
+	const auto found = collectTargets(this->bar->backingWindow());
 	QRegion covered;
 	for (auto it = found.crbegin(); it != found.crend(); ++it) {
 		const auto visible = QRegion(it->bounds) - covered;
 		covered += it->bounds;
 		auto part = 0;
 		for (const auto& rect: visible) {
-			that->painted.append({
+			this->painted.append({
 			    .target = {
-			        .id = that->idFor(it->item, part++),
+			        .id = this->idFor(it->item, part++),
 			        .x = rect.x(),
 			        .y = rect.y(),
 			        .width = static_cast<uint32_t>(rect.width()),
@@ -273,7 +295,7 @@ void SophiaConnection::click(void* self, uint64_t generation, uint64_t id) {
 		const auto now = collectTargets(window);
 		for (auto it = now.crbegin(); it != now.crend(); ++it) {
 			if (!it->bounds.contains(rect.center())) continue;
-			if (it->item == place.item) activateAt(window, QRectF(rect).center());
+			if (it->item == place.item) activateAt(window, QPointF(rect.center()) + QPointF(0.5, 0.5));
 			return;
 		}
 		return;
