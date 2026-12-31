@@ -144,8 +144,9 @@ changes and emits each picture that differs from the last. The built
 `quickshell` loaded a configuration with one `PanelWindow` under the
 offscreen platform in that mode, and refused the same file with "No
 PanelWindow backend loaded" without the variable. Its log says that the
-render loop has no animation driver, so asynchronous incubation is not yet
-driven and needs a look before a real shell is loaded. The panel's edge,
+render loop has no animation driver. Asynchronous loading still completes:
+a configuration with an asynchronous `Loader` of 200 items and a
+`LazyLoader` finished both in that mode, driven from the event loop. The panel's edge,
 exclusive zone and margins are stored and not yet sent anywhere.
 
 **Targets and clicks without a connection.** `src/sophia/` (CMake option
