@@ -151,9 +151,18 @@ Omarchy's Quickshell shell (its `quattro` branch, unmodified) loaded on that
 build in an empty home directory and reached "Configuration Loaded" with no
 failed component. What it still reported: `ToplevelManager` is not defined,
 two Hyprland signals the stand-in lacks, a missing default `shell.json`, and
-six commands that were not installed. No picture of it was captured, so
-whether its bar draws correctly is not known. The stand-ins have no test of
-their own beyond that load.
+six commands that were not installed. The stand-ins have no test of their
+own beyond that load.
+
+With `OMARCHY_PATH` pointing at the whole Omarchy tree, so that the shell
+finds its defaults, the bar draws: an 800 by 26 picture with workspace
+numbers 1 to 5, the day and time, and seven icons, on a transparent
+background. `QS_SOPHIA_DUMP_DIR` names a directory in which each Sophia panel
+keeps its newest picture as a PNG file, which is how the picture was taken.
+None of Omarchy's own commands were on the path, so every part of the bar
+that asks one of them showed its empty state. The lock plugin and the voice
+plugin failed on `WlSessionLock` and `IdleInhibitor`, which the Wayland
+stand-in does not have.
 
 **A panel window without a connection.** With `SOPHIA_SHELL_9P_SOCKET` set,
 the module registers `PanelWindow`. Such a panel is never shown natively. It

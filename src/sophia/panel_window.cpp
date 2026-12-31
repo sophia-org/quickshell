@@ -8,6 +8,8 @@
 #include <qquickwindow.h>
 #include <qscreen.h>
 #include <qsize.h>
+#include <qstring.h>
+#include <qtenvironmentvariables.h>
 #include <qtimer.h>
 
 #include "../window/panelinterface.hpp"
@@ -86,6 +88,15 @@ void SophiaPanelWindow::render() {
 	// Qt asks for a render more often than the picture changes.
 	if (image.isNull() || image == this->lastFrame) return;
 	this->lastFrame = image;
+
+	// For looking at a panel before any connection exists: the newest picture of
+	// each panel, as PNG files in the named directory.
+	static const auto dumpDir = qEnvironmentVariable("QS_SOPHIA_DUMP_DIR");
+	if (!dumpDir.isEmpty()) {
+		auto id = QString::number(reinterpret_cast<quintptr>(this), 16); // NOLINT
+		image.save(QString("%1/panel-%2.png").arg(dumpDir, id));
+	}
+
 	emit this->frame(image);
 }
 
