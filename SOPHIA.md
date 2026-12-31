@@ -53,6 +53,20 @@ licenses, attribution and contribution instructions. Any upstream submission
 follows that project's human-submission policy; creating this fork submits no
 upstream change.
 
+## Portability
+
+A desktop built on this adapter has to run wherever Sophia runs. The adapter
+therefore draws through Qt's offscreen platform and talks to Sophia through
+its SDK, and uses no Wayland, X11 or Linux interface on the path a bar needs
+to start. Two things are Linux-only today and are kept behind seams:
+
+- **The picture hand-off.** The pull profile passes pixels in a sealed
+  memory file, which Sophia's Session serves on Linux x86-64 only. The
+  adapter keeps that in one place, so that another host's hand-off replaces
+  it without touching rendering or input.
+- **Quickshell's services.** PipeWire, the system tray and the other D-Bus
+  services are optional modules. A shell must start without them.
+
 ## The adapter
 
 One module, `src/sophia/`, beside `src/wayland/` and `src/x11/`. It is not a
