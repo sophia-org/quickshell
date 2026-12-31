@@ -1,5 +1,6 @@
 #include "process.hpp"
 #include <csignal> // NOLINT
+#include <memory>
 #include <utility>
 
 #include <qdir.h>
@@ -11,6 +12,7 @@
 #include <qprocess.h>
 #include <qqmlinfo.h>
 #include <qtenvironmentvariables.h>
+#include <qtimer.h>
 #include <qtmetamacros.h>
 #include <qtypes.h>
 #include <qvariant.h>
@@ -212,15 +214,20 @@ void Process::startProcessIfReady() {
 
 	this->process = new QProcess(this);
 
-	// Every path ends with the QProcess deleted, so that is where a place frees.
+	// A place is held until the child ends or has run for two seconds: the bound
+	// is for bursts, and a child that stays must not block the rest for good.
 	active++;
-	QObject::connect(this->process, &QObject::destroyed, [] {
+	auto release = [held = true]() mutable {
+		if (!std::exchange(held, false)) return;
 		active--;
-		while (!waiting.isEmpty() && active < MAX_ACTIVE) {
+		while (!waiting.isEmpty() && (MAX_ACTIVE <= 0 || active < MAX_ACTIVE)) {
 			auto next = waiting.takeFirst();
 			if (next) next->startProcessIfReady();
 		}
-	});
+	};
+	auto shared = std::make_shared<decltype(release)>(release);
+	QObject::connect(this->process, &QObject::destroyed, [shared] { (*shared)(); });
+	QTimer::singleShot(2000, this->process, [shared] { (*shared)(); });
 
 	// clang-format off
 	QObject::connect(this->process, &QProcess::started, this, &Process::onStarted);
