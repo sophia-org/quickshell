@@ -30,6 +30,8 @@
 #include "../services/workspaces.hpp"
 #include "../session.h"
 
+extern void qml_register_types_Quickshell_Services_Sophia();
+
 using qs::sophia::SophiaConnection;
 using qs::sophia::SophiaPanelWindow;
 using qs::sophia::SophiaPopupWindow;
@@ -56,6 +58,7 @@ struct {
 	quint64 generation = 0;
 	struct qs_sophia_popout wanted {};
 	quint64 open = 0;
+	quint32 pointer = 0;
 } session; // NOLINT
 
 QImage painted(quint32 surface, QSize size) {
@@ -69,7 +72,7 @@ QImage painted(quint32 surface, QSize size) {
 extern "C" {
 short qs_sophia_events() { return 0; }
 int qs_sophia_timeout() { return 5; }
-uint32_t qs_sophia_pointer() { return 0; }
+uint32_t qs_sophia_pointer() { return session.pointer; }
 void qs_sophia_dirty(uint32_t surface) {
 	if (session.bars.contains(surface)) session.bars[surface].dirty = true;
 }
@@ -95,7 +98,7 @@ int qs_sophia_turn() {
 	}
 	s.open = s.wanted.id;
 	for (auto& [surface, bar]: s.bars) {
-		const auto size = QSize(static_cast<int>(bar.output.width), HEIGHT);
+		const auto size = QSize(static_cast<int>(bar.output.width), qRound(HEIGHT * bar.output.scale));
 		if (!std::exchange(bar.granted, true)) {
 			s.host.granted(s.host.self, surface, size.width(), size.height());
 		}
@@ -113,7 +116,7 @@ int qs_sophia_turn() {
 
 namespace {
 
-void attach(quint32 surface, quint64 id, quint64 binding, int width) {
+void attach(quint32 surface, quint64 id, quint64 binding, int width, double scale = 1) {
 	session.bars[surface] = Bar();
 	session.bars[surface].output = {
 	    .surface = surface,
@@ -121,6 +124,7 @@ void attach(quint32 surface, quint64 id, quint64 binding, int width) {
 	    .binding = binding,
 	    .width = static_cast<uint32_t>(width),
 	    .height = 480,
+	    .scale = scale,
 	};
 	session.changed = true;
 }
@@ -273,6 +277,125 @@ void TestSophiaOutputs::twoBarsOneConnection() { // NOLINT
 	QCOMPARE(QGuiApplication::primaryScreen()->name(), "sophia-9");
 	left.reset();
 	click(QS_SOPHIA_BAR_2);
+
+	// An output with two pixels to a unit. Qt counts in units, and Sophia in pixels.
+	attach(QS_SOPHIA_BAR, 7, 4, 1600, 2);
+	QTRY_VERIFY(screen("sophia-7") != nullptr);
+	QCOMPARE(screen("sophia-7")->width(), 800);
+	QCOMPARE(screen("sophia-7")->height(), 240);
+	QCOMPARE(screen("sophia-7")->devicePixelRatio(), 2);
+	auto fine = barOn("sophia-7");
+	auto* onFine = addButton(*fine, "#ff00ff");
+	const auto& drawn = session.bars[QS_SOPHIA_BAR].picture;
+	QTRY_COMPARE(drawn.pixelColor(59, 19), QColor(255, 0, 255));
+	QCOMPARE(std::pair(fine->width(), fine->height()), std::pair(800, HEIGHT));
+	QCOMPARE(drawn.size(), QSize(1600, 2 * HEIGHT));
+	QCOMPARE(drawn.pixelColor(20, 0), QColor(255, 0, 255));
+	const auto empty = drawn.pixelColor(0, 47);
+	QVERIFY(empty != QColor(255, 0, 255));
+	QCOMPARE(drawn.pixelColor(19, 0), empty);
+	QCOMPARE(drawn.pixelColor(60, 19), empty);
+	QCOMPARE(drawn.pixelColor(59, 20), empty);
+	click(QS_SOPHIA_BAR);
+	QCOMPARE(clicks(onFine), 1);
+	const auto place = session.bars[QS_SOPHIA_BAR].targets.first();
+	QCOMPARE(QRect(place.x, place.y, place.width, place.height), QRect(20, 0, 40, 20));
+	// The other bar is still drawn at its own scale.
+	QCOMPARE(session.bars[QS_SOPHIA_BAR_2].picture.size(), QSize(1024, HEIGHT));
+
+	// Its popup is at that scale too, and at the other one when it hangs from the other bar.
+	auto popup = popupOn(*fine);
+	auto* inside = addButton(*popup, "#00ffff");
+	const auto shows = [&](quint32 bar, int scale) {
+		const auto last = session.open;
+		popup->setVisible(true);
+		QTRY_VERIFY(session.open > last);
+		const auto& w = session.wanted;
+		QCOMPARE(w.bar, bar);
+		QCOMPARE(QSize(w.width, w.height), QSize(200, 100) * scale);
+		QCOMPARE(w.x, uint32_t(100 * scale));
+		session.host.granted(session.host.self, QS_SOPHIA_POPOUT, w.width, w.height);
+		const auto at = QPoint(30, 10) * scale - QPoint(1, 1);
+		QTRY_COMPARE(
+		    painted(QS_SOPHIA_POPOUT, QSize(w.width, w.height)).pixelColor(at),
+		    QColor(0, 255, 255)
+		);
+		QCOMPARE(std::pair(popup->width(), popup->height()), std::pair(200, 100));
+		auto found = std::array<qs_sophia_target, 64>();
+		const auto shown = session.bars[bar].shown;
+		const auto count = session.host.targets(
+		    session.host.self,
+		    bar,
+		    ++session.generation,
+		    shown,
+		    1,
+		    found.data(),
+		    found.size()
+		);
+		QCOMPARE(count, 2);
+		QCOMPARE(found[0].surface, quint32(QS_SOPHIA_POPOUT));
+		QCOMPARE(
+		    QRect(found[0].x, found[0].y, found[0].width, found[0].height),
+		    QRect(10 * scale, 0, 20 * scale, 10 * scale)
+		);
+		const auto before = clicks(inside);
+		session.host.click(session.host.self, session.generation, found[0].id);
+		QCOMPARE(clicks(inside), before + 1);
+		popup->setVisible(false);
+		QTRY_COMPARE(session.open, 0);
+	};
+	shows(QS_SOPHIA_BAR, 2);
+	popup->anchor()->setWindow(right.get());
+	shows(QS_SOPHIA_BAR_2, 1);
+	popup->anchor()->setWindow(fine.get());
+	shows(QS_SOPHIA_BAR, 2);
+
+	// A drag over the part of an area that can be seen.
+	session.pointer = QS_SOPHIA_DRAG_X;
+	qml_register_types_Quickshell_Services_Sophia();
+	auto engine = QQmlEngine();
+	auto component = QQmlComponent(&engine);
+	component.setData(
+	    "import QtQuick\nimport Quickshell.Services.Sophia\n"
+	    "Item { x: 100; width: 150; height: 20; clip: true; property string log\n"
+	    "Rectangle { anchors.fill: parent; color: area.available ? 'red' : 'blue' }\n"
+	    "SophiaPointerArea { id: area; x: 50; width: 200; height: 20; dragX: true\n"
+	    "onMoved: (x, y) => parent.log += x + ' ' } }",
+	    QUrl()
+	);
+	auto* area = qobject_cast<QQuickItem*>(component.create());
+	QVERIFY2(area != nullptr, qPrintable(component.errorString()));
+	area->setParent(fine->contentItem());
+	area->setParentItem(fine->contentItem());
+	const auto& targets = session.bars[QS_SOPHIA_BAR].targets;
+	QTRY_COMPARE(targets.size(), 2);
+	auto dragged = std::ranges::find(targets, quint32(QS_SOPHIA_DRAG_X), &qs_sophia_target::pointer);
+	QVERIFY(dragged != targets.end());
+	QCOMPARE(QRect(dragged->x, dragged->y, dragged->width, dragged->height), QRect(300, 0, 200, 40));
+	session.host.press(session.host.self, session.bars[QS_SOPHIA_BAR].shown, dragged->id);
+	session.host.drag(session.host.self, 0.5, 0.5);
+	session.host.drag(session.host.self, 1, 0.5);
+	session.host.release(session.host.self, 0);
+	QCOMPARE(area->property("log").toString(), "0.25 0.5 ");
+	session.pointer = 0;
+
+	// No whole number of units has 1600 pixels at this scale. The picture and its
+	// targets end at the grant.
+	popup.reset();
+	fine.reset();
+	attach(QS_SOPHIA_BAR, 7, 5, 1600, 1.5);
+	QTRY_VERIFY(screen("sophia-7") != nullptr && screen("sophia-7")->devicePixelRatio() == 1.5);
+	fine = barOn("sophia-7");
+	auto* wide = addButton(*fine, "#123456");
+	wide->setX(0);
+	wide->setWidth(2000);
+	QTRY_COMPARE(shownOn(QS_SOPHIA_BAR), QColor("#123456"));
+	QCOMPARE(session.bars[QS_SOPHIA_BAR].picture.size(), QSize(1600, 36));
+	QCOMPARE(session.bars[QS_SOPHIA_BAR].picture.pixelColor(1599, 14), QColor("#123456"));
+	const auto whole = session.bars[QS_SOPHIA_BAR].targets.first();
+	QCOMPARE(QRect(whole.x, whole.y, whole.width, whole.height), QRect(0, 0, 1600, 15));
+	click(QS_SOPHIA_BAR);
+	QCOMPARE(clicks(wide), 1);
 	QCOMPARE(session.starts, 1);
 }
 

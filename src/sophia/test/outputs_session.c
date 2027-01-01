@@ -23,6 +23,7 @@ static struct {
 	unsigned submits, writes, requests, releases, acks, activations, frames[2], offers;
 	uint64_t allocation, popout, candidate[2], event, parent;
 	unsigned disposition;
+	uint32_t height[2];
 	int cancel, popout_shown[2];
 	uint8_t offer[16][128], opened[2][512];
 } sent_to;
@@ -35,8 +36,11 @@ static void on_outputs(void* self, const struct qs_sophia_output* list, uint32_t
 }
 static void on_granted(void* self, uint32_t surface, uint32_t width, uint32_t height) {
 	(void) self;
-	assert(surface == QS_SOPHIA_POPOUT ? width == 200 && height == 120
-	                                   : width == 1920 && height == THICKNESS);
+	assert(
+	    surface == QS_SOPHIA_POPOUT
+	        ? width == 200 && height == 120
+	        : width == 1920 && height == (surface == QS_SOPHIA_BAR_2 ? 2 * THICKNESS : THICKNESS)
+	);
 	seen.granted[surface]++;
 	qs_outputs_dirty(surface);
 }
@@ -90,6 +94,12 @@ static void grant(struct rig* r, const uint8_t* q) {
 	uint8_t b[208];
 	grant_to(b, q, 1, 0, sent_to.allocation, 1);
 	memcpy(b + 32 + 140, q + 32 + 120, 8);
+	/* The output that has two pixels to a unit: width, height and scale. */
+	if (peer_get(q + 32 + 24, 8) == 2) {
+		peer_put(b + 32 + 120, 2 * peer_get(b + 32 + 120, 4), 4);
+		peer_put(b + 32 + 124, 2 * peer_get(b + 32 + 124, 4), 4);
+		peer_put(b + 32 + 128, 2, 4);
+	}
 	peer_put(b + 24, ++r->p.sequence, 8);
 	peer_raw(&r->p, b, sizeof b);
 }
@@ -109,6 +119,8 @@ static void submitted(struct rig* r, const uint8_t* q) {
 		b = (unsigned) peer_get(q + 82, 2);
 		sent_to.requests++;
 		sent_to.allocation = sent_to.allocation ? sent_to.allocation + 1 : 0x61;
+		/* The desired height, before the margins. */
+		if (b != 2) sent_to.height[sent_to.requests - 1] = (uint32_t) peer_get(q + 32 + 116, 4);
 		if (b == 2) {
 			sent_to.popout = sent_to.allocation;
 			sent_to.parent = peer_get(q + 32 + 72, 8);
@@ -123,6 +135,11 @@ static void submitted(struct rig* r, const uint8_t* q) {
 		    b
 		);
 		if (b == 2) peer_put(targets + 40 + 64 * 2 + 48, 2, 8);
+		if (b == 2 || sent_to.allocation == 0x62) {
+			uint8_t* at = targets + 40 + 64 * (b == 2 ? 2 : 1);
+			peer_put(at + 32, 2 * peer_get(at + 32, 8), 8);
+			peer_put(at + 40, 2 * peer_get(at + 40, 8), 8);
+		}
 		grant(r, q);
 		return;
 	case SOPHIA_SFT_OPEN:
@@ -241,13 +258,21 @@ int main(void) {
 	    .bar = QS_SOPHIA_BAR_2
 	};
 	struct rig r;
+	static uint8_t outputs[152];
 	unsigned frames, offers;
 	load();
 	extensions = SF_R20_POINTER;
 	open_ready(&r);
 	qs_outputs_start(&r.s, &host, THICKNESS, sources, 3);
 	program = 1;
+	/* The second output has as many pixels, at scale 2. */
+	assert(row("outputs-5")->size == sizeof outputs);
+	memcpy(outputs, row("outputs-5")->bytes, sizeof outputs);
+	peer_put(outputs + 112 + 16, 1920 / 2, 4);
+	peer_put(outputs + 112 + 20, 1080 / 2, 4);
+	peer_put(outputs + 112 + 24, 2, 4);
 	serve(&r, SOPHIA_SF_OUTPUTS, "outputs-5", 0x501);
+	r.p.object_data[SOPHIA_SF_OUTPUTS] = outputs;
 	serve(&r, BINDINGS, "bindings-2", 0x902);
 	say(&r, "say-outputs-5");
 	say(&r, "say-bindings-2");
@@ -257,6 +282,10 @@ int main(void) {
 	run(&r);
 	assert(seen.told == 1 && seen.count == 2 && seen.outputs[0].id == 1 && seen.outputs[1].id == 2);
 	assert(seen.outputs[1].surface == QS_SOPHIA_BAR_2 && seen.outputs[1].width == 1920);
+	assert(seen.outputs[1].height == 1080);
+	assert(seen.outputs[0].scale == 1 && seen.outputs[1].scale == 2);
+	/* A bar asks for its thickness in the desktop, whatever the scale. */
+	assert(sent_to.height[0] == THICKNESS && sent_to.height[1] == THICKNESS);
 	assert(seen.granted[QS_SOPHIA_BAR] == 1 && seen.granted[QS_SOPHIA_BAR_2] == 1);
 	assert(sent_to.requests == 2 && sent_to.frames[0] == 1 && sent_to.frames[1] == 1);
 

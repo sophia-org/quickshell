@@ -17,8 +17,8 @@ void SophiaScreen::hideOthers() {
 	QuickshellTracked::instance()->updateScreens();
 }
 
-SophiaScreen* SophiaScreen::add(quint64 output, QSize size) {
-	auto* screen = new SophiaScreen(output, size); // NOLINT: Qt owns it until it is removed
+SophiaScreen* SophiaScreen::add(quint64 output, QSize size, qreal scale) {
+	auto* screen = new SophiaScreen(output, size, scale); // NOLINT: Qt owns it until it is removed
 	QWindowSystemInterface::handleScreenAdded(screen);
 	return screen;
 }

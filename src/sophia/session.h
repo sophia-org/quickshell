@@ -60,8 +60,9 @@ struct qs_sophia_output {
 	uint64_t id;
 	/* Another one when the output comes back or changes. Its bar is then a new one. */
 	uint64_t binding;
-	/* In pixels. */
+	/* In pixels, and how many of them one unit of the desktop has. */
 	uint32_t width, height;
+	double scale;
 };
 
 struct qs_sophia_popout {

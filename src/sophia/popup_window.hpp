@@ -24,8 +24,9 @@ public:
 	// another popup, and lasts as long as the control.
 	ProxiedWindow* retrieveWindow(QObject* /*oldInstance*/) override { return nullptr; }
 	[[nodiscard]] bool deleteOnInvisible() const override { return false; }
+	void setVisibleDirect(bool visible) override;
 
-	// The pixels Sophia granted. Sends the whole picture at that size.
+	// The size Sophia granted. Sends the whole picture at that size.
 	void setGrantedSize(QSize size);
 	// Hide it as if the user had closed it.
 	void dismiss();

@@ -158,7 +158,8 @@ Variants {
 }
 ```
 
-- A screen has the output's size in pixels. Sophia tells a shell neither the
+- A screen has the size of the output's desktop, and `devicePixelRatio` is how many
+  pixels one unit of it has. Sophia tells a shell neither the
   connector nor the position. So the name is `sophia-` and Sophia's number for
   the output, and `x` and `y` are 0.
 - There is no screen before Sophia has said which outputs there are. An output
@@ -166,7 +167,15 @@ Variants {
 - All bars share one popup: opening one closes the other.
 - `SophiaWorkspaces.workspaces` has those of every screen. `screen` of each is
   the name of its screen.
-- As with one bar, pictures are drawn at scale 1 on every output.
+- A bar and its popup are drawn at the scale of their screen, and sizes in QML are
+  in units of the desktop. So a bar that is 26 high has 52 rows of pixels at
+  scale 2, and takes as much of the desktop as one at scale 1.
+- A popup's picture is at most 2,048 pixels a side and the bytes that Session
+  allows, now 2 MiB. At scale 2 that is 131,072 units of area, such as 512 by 256. A
+  larger popup is not shown.
+
+With one bar on one output, pictures are still drawn at scale 1, and so is the
+application launcher.
 
 `test/outputs.cpp` runs the Qt side with two outputs. With `SOPHIA_TEST_SDK`,
 `test/outputs_session.c` runs `outputs.c` and the real SDK against a scripted

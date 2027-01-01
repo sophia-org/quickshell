@@ -137,7 +137,9 @@ static void tell(void) {
 		    .id = row.output_id,
 		    .binding = row.binding_generation,
 		    .width = (uint32_t) ((uint64_t) o->local_width * o->scale_numerator / o->scale_denominator),
-		    .height = (uint32_t) ((uint64_t) o->local_height * o->scale_numerator / o->scale_denominator)
+		    .height =
+		        (uint32_t) ((uint64_t) o->local_height * o->scale_numerator / o->scale_denominator),
+		    .scale = (double) o->scale_numerator / o->scale_denominator
 		};
 	}
 	for (i = 0; i < SOURCES && now[i].binding == told[i].binding; i++)
@@ -452,7 +454,7 @@ static int request(const struct sophia_sf_allocation_request* want, uint64_t bin
 	if ((status = took(status, &ticket)) > 0) *id = given;
 	return status;
 }
-/* Not zero. All sizes of session.h are in pixels. */
+/* Not zero. All sizes of session.h are in pixels, but the bar's thickness is not. */
 static uint32_t logical(const struct sophia_sf_content_output_facts_entry* o, uint32_t pixels) {
 	const uint64_t v = (uint64_t) pixels * o->scale_denominator / o->scale_numerator;
 	return v ? (uint32_t) v : 1;
@@ -468,7 +470,7 @@ static int ask_bar(uint32_t i) {
 	};
 	if (!o || !sophia_ob_may_ask(ob, bars[i].binding)) return 0;
 	want.desired_width = o->local_width;
-	want.desired_height = logical(o, thickness);
+	want.desired_height = thickness;
 	return request(&want, bars[i].binding, &bars[i].request);
 }
 

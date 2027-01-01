@@ -34,6 +34,16 @@ ProxiedWindow* SophiaPopupWindow::createQQuickWindow() {
 	return new ProxiedWindow(this, &this->painter.control);
 }
 
+void SophiaPopupWindow::setVisibleDirect(bool visible) {
+	if (visible && !this->isVisibleDirect()) {
+		if (this->window == nullptr) this->createWindow();
+		// It is drawn at the scale of its screen, which is its bar's. The window is
+		// kept while it is hidden, and the bar can be another one now.
+		if (auto* bar = this->anchor()->backingWindow()) this->window->setScreen(bar->screen());
+	}
+	this->ProxyPopupWindow::setVisibleDirect(visible);
+}
+
 void SophiaPopupWindow::setGrantedSize(QSize size) {
 	if (auto* window = this->backingWindow()) window->resize(size);
 	this->painter.resend();

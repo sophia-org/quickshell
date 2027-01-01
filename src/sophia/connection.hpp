@@ -87,6 +87,10 @@ private:
 	void chooseLater();
 	void choose();
 	void leave(uint32_t surface);
+	// Pixels in one of Qt's units. Sophia counts in pixels, and Qt does not.
+	[[nodiscard]] qreal scaleOf(uint32_t surface) const;
+	// The size in units that covers the grant.
+	[[nodiscard]] QSize grantedUnits(uint32_t surface) const;
 	// The bar with this panel, or QS_SOPHIA_MOST_SURFACES.
 	[[nodiscard]] uint32_t barOf(const QObject* panel) const;
 	[[nodiscard]] const QList<Place>* frame(quint64 generation) const;

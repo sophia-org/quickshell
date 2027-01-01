@@ -11,7 +11,9 @@
 #include <qguiapplication.h>
 #include <qimage.h>
 #include <qlogging.h>
+#include <qmath.h>
 #include <qobject.h>
+#include <qpoint.h>
 #include <qqmlengine.h>
 #include <qquickitem.h>
 #include <qquickwindow.h>
@@ -223,7 +225,7 @@ void SophiaConnection::choose() {
 		QObject::connect(panel, &SophiaPanelWindow::frame, this, [this, surface](const QImage& image) {
 			this->onFrame(surface, image);
 		});
-		if (s.grant.isValid()) panel->setGrantedSize(s.grant);
+		if (s.grant.isValid()) panel->setGrantedSize(this->grantedUnits(surface));
 		panel->setShown(true);
 	}
 	if (!changed) return;
@@ -239,6 +241,18 @@ void SophiaConnection::leave(uint32_t surface) {
 		panel->setShown(false);
 	}
 	panel = nullptr;
+}
+
+qreal SophiaConnection::scaleOf(uint32_t surface) const {
+	const auto bar = surface == QS_SOPHIA_POPOUT ? this->popupPlace.bar : surface;
+	const auto* screen = this->surfaces.at(bar).screen;
+	return screen == nullptr ? 1 : screen->pixelsPerUnit();
+}
+
+QSize SophiaConnection::grantedUnits(uint32_t surface) const {
+	const auto size = QSizeF(this->surfaces.at(surface).grant) / this->scaleOf(surface);
+	// An error of the division is not another unit.
+	return {qCeil(size.width() - 0.001), qCeil(size.height() - 0.001)};
 }
 
 uint32_t SophiaConnection::barOf(const QObject* panel) const {
@@ -278,13 +292,17 @@ struct qs_sophia_popout SophiaConnection::place(SophiaPopupWindow* popup) const 
 	if (gravity.testFlag(Edges::Top)) y -= size.height();
 	else if (!gravity.testFlag(Edges::Bottom)) y -= size.height() / 2;
 	const auto bar = this->barOf(anchor->bindableProxyWindow().value());
+	const auto gap = y - this->surfaces.at(bar).panel->height();
+	auto pixels = [scale = this->scaleOf(bar)](int length) {
+		return static_cast<uint32_t>(qRound(qMax(0, length) * scale));
+	};
 
 	return {
 	    .id = 0,
-	    .x = static_cast<uint32_t>(qMax(0, x)),
-	    .gap = static_cast<uint32_t>(qMax(0, y - this->surfaces.at(bar).panel->height())),
-	    .width = static_cast<uint32_t>(size.width()),
-	    .height = static_cast<uint32_t>(size.height()),
+	    .x = pixels(x),
+	    .gap = pixels(gap),
+	    .width = pixels(size.width()),
+	    .height = pixels(size.height()),
 	    .bar = bar,
 	};
 }
@@ -409,11 +427,13 @@ void SophiaConnection::turn() {
 
 void SophiaConnection::onFrame(uint32_t surface, const QImage& image) {
 	auto& s = this->surfaces.at(surface);
-	if (image.size() != s.grant) {
+	// At a scale such as 1.5 whole units can come to a pixel more than the grant,
+	// which paint() cuts off.
+	if (!s.grant.isValid() || image.size() != this->grantedUnits(surface) * this->scaleOf(surface)) {
 		// Before the grant, or before the window took its size, there is another to
-		// come. A scaled picture would never fit.
-		if (s.grant.isValid() && image.devicePixelRatio() != 1) {
-			qWarning() << "A picture is scaled and cannot be shown:" << image.size();
+		// come. One at another scale would never fit.
+		if (s.grant.isValid() && image.devicePixelRatio() != this->scaleOf(surface)) {
+			qWarning() << "A picture has another scale and cannot be shown:" << image.size();
 		}
 		return;
 	}
@@ -440,7 +460,7 @@ void SophiaConnection::outputs(void* self, const qs_sophia_output* list, uint32_
 		s.binding = binding;
 		if (binding == 0) continue;
 		const auto size = QSize(static_cast<int>(output->width), static_cast<int>(output->height));
-		s.screen = SophiaScreen::add(output->id, size);
+		s.screen = SophiaScreen::add(output->id, size, output->scale);
 	}
 	// A window without a screen of its own goes to the primary one, which is the first
 	// that stays. The windows of one that goes are moved there too.
@@ -459,12 +479,12 @@ void SophiaConnection::granted(void* self, uint32_t surface, uint32_t width, uin
 	const auto grant = QSize(static_cast<int>(width), static_cast<int>(height));
 	that->surfaces.at(surface).grant = grant;
 	if (surface == QS_SOPHIA_POPOUT) {
-		if (that->popup != nullptr) that->popup->setGrantedSize(grant);
+		if (that->popup != nullptr) that->popup->setGrantedSize(that->grantedUnits(surface));
 		return;
 	}
 	auto& panel = that->surfaces.at(surface).panel;
 	if (panel == nullptr) return;
-	panel->setGrantedSize(grant);
+	panel->setGrantedSize(that->grantedUnits(surface));
 	panel->resend();
 }
 
@@ -544,7 +564,14 @@ void SophiaConnection::collect(uint32_t surface) {
 	// Sophia refuses a picture whose targets overlap, and Qt's items nest. The
 	// item drawn on top keeps its whole rectangle; one beneath keeps what is
 	// left of its own, as separate rectangles.
-	const auto found = collectTargets(window);
+	auto found = collectTargets(window);
+	const auto scale = this->scaleOf(surface);
+	for (auto& target: found) {
+		const auto& b = target.bounds;
+		target.bounds =
+		    QRectF(b.x() * scale, b.y() * scale, b.width() * scale, b.height() * scale).toAlignedRect()
+		    & QRect({}, this->surfaces.at(surface).grant);
+	}
 	QRegion covered;
 	QSet<std::pair<quint64, quint64>> workspaces;
 	for (auto it = found.crbegin(); it != found.crend(); ++it) {
@@ -673,9 +700,11 @@ void SophiaConnection::click(void* self, uint64_t generation, uint64_t id) {
 		// The scene may have moved on since that picture. Only the item that was
 		// clicked may get the click.
 		const auto now = collectTargets(window);
+		const auto at =
+		    (QPointF(rect.center()) + QPointF(0.5, 0.5)) / that->scaleOf(place.target.surface);
 		for (auto it = now.crbegin(); it != now.crend(); ++it) {
-			if (!it->bounds.contains(rect.center())) continue;
-			if (it->item == place.item) activateAt(window, QPointF(rect.center()) + QPointF(0.5, 0.5));
+			if (!QRectF(it->bounds).contains(at)) continue;
+			if (it->item == place.item) activateAt(window, at);
 			return;
 		}
 		return;
@@ -706,7 +735,8 @@ void SophiaConnection::drag(void* self, double x, double y) {
 
 	// The rectangle can be a part of the area.
 	const auto& t = that->held.target;
-	const auto at = area->mapFromScene(QPointF(t.x + x * t.width, t.y + y * t.height));
+	const auto at =
+	    area->mapFromScene(QPointF(t.x + x * t.width, t.y + y * t.height) / that->scaleOf(t.surface));
 	emit area->moved(
 	    (t.pointer & QS_SOPHIA_DRAG_X) == 0 ? 0 : qBound(0.0, at.x() / area->width(), 1.0),
 	    (t.pointer & QS_SOPHIA_DRAG_Y) == 0 ? 0 : qBound(0.0, at.y() / area->height(), 1.0)
