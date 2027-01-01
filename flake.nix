@@ -23,12 +23,15 @@
       quickshell = pkgs.quickshell;
       default = quickshell;
 
-      # Sophia's C SDK, as its own makefile installs it.
+      # Sophia's C SDK, as its own makefile installs it, with the trial of a
+      # bar on each output. An SDK without the trial ignores the setting, and
+      # Quickshell then builds for one bar, so the header must be there.
       sophia-desktop-sdk = pkgs.stdenv.mkDerivation {
         pname = "sophia-desktop-sdk-c";
         version = sophia-desktop-sdk-c.shortRev;
         src = sophia-desktop-sdk-c;
-        makeFlags = [ "PREFIX=${placeholder "out"}" ];
+        makeFlags = [ "PREFIX=${placeholder "out"}" "OUTPUT_BAR=1" ];
+        postInstall = "test -s $out/include/sophia-desktop/sophia_shell_output_bar.h";
         enableParallelBuilding = true;
       };
 
