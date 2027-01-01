@@ -25,6 +25,7 @@ SophiaPanelWindow::SophiaPanelWindow(QObject* parent): ProxyWindowBase(parent) {
 	QObject::connect(this, &ProxyWindowBase::backerVisibilityChanged, this, [this] { SophiaConnection::instance()->offer(this); });
 	QObject::connect(this, &SophiaPanelWindow::exclusionModeChanged, this, [this] { SophiaConnection::instance()->offer(this); });
 	QObject::connect(this, &SophiaPanelWindow::anchorsChanged, this, [this] { SophiaConnection::instance()->offer(this); });
+	QObject::connect(this, &ProxyWindowBase::screenChanged, this, [this] { SophiaConnection::instance()->offer(this); });
 	// clang-format on
 	// Not drawn before it is chosen as the bar.
 	if (SophiaConnection::isLaunched()) this->painter.setEnabled(false);
@@ -56,7 +57,7 @@ void SophiaPanelWindow::setShown(bool shown) { this->painter.setEnabled(shown); 
 
 void SophiaPanelWindow::warnNotShown() {
 	if (std::exchange(this->warned, true)) return;
-	qmlWarning(this) << "Sophia shows only one panel, the first strip that reserves the top edge. Use a "
+	qmlWarning(this) << "Sophia shows only one panel on a screen, the first strip that reserves the top edge. Use a "
 	                    "PopupWindow on the bar instead.";
 }
 

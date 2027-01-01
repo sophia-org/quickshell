@@ -20,16 +20,21 @@ namespace qs::sophia {
 
 class SophiaPanelWindow;
 class SophiaPopupWindow;
+class SophiaScreen;
 
-// Carries one panel to Sophia as the bar. Sophia's pull profile has one bar on
-// one output, so one panel that reserves the top edge is taken and the others
-// are drawn nowhere. When the bar goes away, as on a reload, another that
-// qualifies takes its place on the same connection.
+// Carries panels to Sophia as bars. Sophia's pull profile has one bar on one
+// output, so one panel that reserves the top edge is taken and the others are
+// drawn nowhere. When the bar goes away, as on a reload, another that qualifies
+// takes its place on the same connection.
+//
+// Where Session wants a bar on each output, there is a Qt screen for each output
+// with one, and the same holds for the panels of each screen. A screen lasts as
+// long as Sophia's binding of its output: one that comes back or changes is new.
 //
 // A popup anchored to that panel is shown as the bar's popout, one at a time:
 // the newest closes the one before it. Its size and place are fixed while it is
 // open, so one that changes either is closed and opened again.
-// shortcut: no other panels, no popup on a popup, one output, scale 1 assumed;
+// shortcut: no other panels, no popup on a popup, scale 1 assumed;
 // upgrade as each is needed.
 class SophiaConnection: public QObject {
 	Q_OBJECT;
@@ -68,10 +73,23 @@ private:
 		// picture last handed over.
 		QList<Place> places;
 		QList<Place> painted;
+		// The rest is for a bar. Its panel, and if it had one when last shown.
+		QPointer<SophiaPanelWindow> panel;
+		bool hasPanel = false;
+		// Where each output has a bar, the output's screen and Sophia's binding.
+		SophiaScreen* screen = nullptr;
+		quint64 binding = 0;
+		// The places of the frames sent.
+		QHash<quint64, QList<Place>> sent;
 	};
 
 	SophiaConnection();
+	void chooseLater();
 	void choose();
+	void leave(uint32_t surface);
+	// The bar with this panel, or QS_SOPHIA_MOST_SURFACES.
+	[[nodiscard]] uint32_t barOf(const QObject* panel) const;
+	[[nodiscard]] const QList<Place>* frame(quint64 generation) const;
 	bool start();
 	void turn();
 	void arrange();
@@ -81,6 +99,7 @@ private:
 	void collect(uint32_t surface);
 	quint64 idFor(QQuickItem* item, qsizetype part);
 
+	static void outputs(void* self, const qs_sophia_output* list, uint32_t count);
 	static void granted(void* self, uint32_t surface, uint32_t width, uint32_t height);
 	static void closed(void* self, uint64_t id);
 	static void workspaces(void* self, const qs_sophia_workspace* list, uint32_t count);
@@ -88,6 +107,7 @@ private:
 	paint(void* self, uint32_t surface, uint8_t* pixels, uint32_t width, uint32_t height);
 	static uint32_t targets(
 	    void* self,
+	    uint32_t bar,
 	    uint64_t generation,
 	    uint64_t shown,
 	    int popout,
@@ -102,16 +122,13 @@ private:
 	[[nodiscard]] const Place* pointerPlace(uint64_t generation, uint64_t id) const;
 
 	QList<QPointer<SophiaPanelWindow>> offered;
-	QPointer<SophiaPanelWindow> bar;
 	// Visible popups, the newest last, and the one that is the popout.
 	QList<QPointer<SophiaPopupWindow>> popups;
 	QPointer<SophiaPopupWindow> popup;
 	quint64 popupId = 0;
 	quint64 nextPopupId = 1;
 	struct qs_sophia_popout popupPlace = {};
-	std::array<Surface, QS_SOPHIA_SURFACES> surfaces;
-	// The places of the frames sent.
-	QHash<quint64, QList<Place>> sent;
+	std::array<Surface, QS_SOPHIA_MOST_SURFACES> surfaces;
 	QHash<QObject*, QList<quint64>> ids;
 	// The area that the user holds, and where it was then.
 	Place held;
@@ -121,7 +138,6 @@ private:
 	QTimer timer;
 	bool choosing = false;
 	bool arranging = false;
-	bool hasBar = false;
 	bool failed = false;
 };
 

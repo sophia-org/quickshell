@@ -122,6 +122,10 @@ if (BUILD_TESTING)
 	list(APPEND QT_FPDEPS Test)
 endif()
 
+if (SOPHIA)
+	list(APPEND QT_PRIVDEPS GuiPrivate)
+endif()
+
 if (SOCKETS)
 	list(APPEND QT_FPDEPS Network)
 endif()

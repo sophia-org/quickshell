@@ -135,6 +135,43 @@ The first Nix attempt on this host stopped before configuration because
 `/var/nix/daemon-socket/socket` was absent; the operator supplied Void packages
 instead. The flake lock was not changed.
 
+## A bar on each output
+
+This is a trial of shell revision 22. It needs a C SDK installed with
+`OUTPUT_BAR=1`, in a prefix of its own that `PKG_CONFIG_PATH` names, and a
+Session that asks for a bar on each output. Such an SDK has
+`sophia_shell_output_bar.h`, and the build takes up `src/sophia/outputs.c` when
+it finds that. With another SDK, or where Session supplies one pixel source,
+there is one bar as before.
+
+One process and one connection then serve up to three bars. Sophia's outputs
+are the entries of `Quickshell.screens`, so a shell needs nothing of its own:
+
+```qml
+Variants {
+  model: Quickshell.screens
+  PanelWindow {
+    required property var modelData
+    screen: modelData
+    // ...
+  }
+}
+```
+
+- A screen has the output's size in pixels. Sophia tells a shell neither the
+  connector nor the position. So the name is `sophia-` and Sophia's number for
+  the output, and `x` and `y` are 0.
+- There is no screen before Sophia has said which outputs there are. An output
+  that changes its size or scale, or comes back, is a new screen.
+- All bars share one popup: opening one closes the other.
+- `SophiaWorkspaces.workspaces` has those of every screen. `screen` of each is
+  the name of its screen.
+- As with one bar, pictures are drawn at scale 1 on every output.
+
+`test/outputs.cpp` runs the Qt side with two outputs. With `SOPHIA_TEST_SDK`,
+`test/outputs_session.c` runs `outputs.c` and the real SDK against a scripted
+Session. Neither has met Sophia's own Session yet.
+
 ## The application launcher
 
 Session starts the launcher as a component of its own, so it is a second

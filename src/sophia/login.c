@@ -7,6 +7,7 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#include <unistd.h>
 
 #include "session.h"
 #include "sophia_desktop_connection.h"
@@ -14,6 +15,32 @@
 
 struct qs_login qs_login = {.pins = {{-1, -1}}};
 static volatile sig_atomic_t interrupted;
+
+int qs_sophia_each(void) {
+#ifdef QS_SOPHIA_OUTPUT_BAR
+	return getenv("SOPHIA_PIXEL_SOURCE_FDS") != NULL;
+#else
+	return 0;
+#endif
+}
+
+#ifdef QS_SOPHIA_OUTPUT_BAR
+/* The descriptors can go once their memory is mapped. */
+static int map_sources(long channel) {
+	int fds[SOPHIA_OB_MAX_SOURCES], i;
+	const int count = getenv("SOPHIA_PIXEL_SOURCE_FD")
+	                    ? -1
+	                    : sophia_ob_sources_parse(getenv("SOPHIA_PIXEL_SOURCE_FDS"), fds);
+	for (i = 0; i < count; i++)
+		if (fds[i] == channel) return fail("the launch descriptors are missing");
+	if (count < 1) return fail("the launch descriptors are missing");
+	if (sophia_ob_sources_map(fds, count, qs_login.sources))
+		return fail("the pixel sources are not suitable");
+	for (i = 0; i < count; i++) (void) close(fds[i]);
+	qs_login.source_count = (uint32_t) count;
+	return 0;
+}
+#endif
 
 int qs_login_start(const char* component) {
 	static unsigned char relay_storage[9 * 4096];
@@ -26,11 +53,20 @@ int qs_login_start(const char* component) {
 	uint64_t until = now_ms() + REPLY_MS;
 	int state;
 	if (sophia_desktop_shell_environment(&endpoint)) return fail("no shell endpoint");
-	if (channel < 0 || pixels < 0 || channel == pixels || !storage)
-		return fail("the launch descriptors are missing");
-	if (sophia_panel_source_map((int) pixels, &qs_login.source))
-		return fail("the pixel source is not suitable");
-	if (fcntl((int) channel, F_SETFD, FD_CLOEXEC) || fcntl((int) pixels, F_SETFD, FD_CLOEXEC))
+	if (channel < 0 || !storage) return fail("the launch descriptors are missing");
+#ifdef QS_SOPHIA_OUTPUT_BAR
+	if (qs_sophia_each()) {
+		if (map_sources(channel)) return -1;
+	} else
+#endif
+	{
+		if (pixels < 0 || channel == pixels) return fail("the launch descriptors are missing");
+		if (sophia_panel_source_map((int) pixels, &qs_login.source))
+			return fail("the pixel source is not suitable");
+		if (fcntl((int) pixels, F_SETFD, FD_CLOEXEC))
+			return fail("the launch descriptors cannot be kept private");
+	}
+	if (fcntl((int) channel, F_SETFD, FD_CLOEXEC))
 		return fail("the launch descriptors cannot be kept private");
 	state = sophia_desktop_connection_begin(&connection, endpoint.path);
 	while (state == SOPHIA_DESKTOP_CONNECTING || state == SOPHIA_DESKTOP_CONNECT_RETRY) {
@@ -67,6 +103,9 @@ int qs_login_start(const char* component) {
 void qs_login_end(void) {
 	if (qs_login.source) (void) sophia_panel_source_unmap(qs_login.source);
 	qs_login.source = NULL;
+#ifdef QS_SOPHIA_OUTPUT_BAR
+	sophia_ob_sources_unmap(qs_login.sources);
+#endif
 	sophia_session_pins_close(&qs_login.pins);
 }
 
@@ -77,6 +116,12 @@ void qs_sophia_private(void) {
 	const long pixels = number("SOPHIA_PIXEL_SOURCE_FD", 3);
 	if (channel >= 0) (void) fcntl((int) channel, F_SETFD, FD_CLOEXEC);
 	if (pixels >= 0) (void) fcntl((int) pixels, F_SETFD, FD_CLOEXEC);
+#ifdef QS_SOPHIA_OUTPUT_BAR
+	int fds[SOPHIA_OB_MAX_SOURCES], i;
+	const char* list = getenv("SOPHIA_PIXEL_SOURCE_FDS");
+	const int count = list ? sophia_ob_sources_parse(list, fds) : 0;
+	for (i = 0; i < count; i++) (void) fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+#endif
 }
 
 void qs_sophia_interrupt(void) { interrupted = 1; }

@@ -10,6 +10,7 @@
 #include <poll.h>
 
 #include "login.h"
+#include "outputs.h"
 #include "sophia_shell_panel.h"
 #include "sophia_shell_session.h"
 #ifdef SOPHIA_TARGET_POINTER
@@ -235,6 +236,9 @@ static int click(const struct sophia_sf_action* a) {
 
 uint32_t qs_sophia_pointer(void) {
 	uint32_t mask = 0;
+#ifdef QS_SOPHIA_OUTPUT_BAR
+	if (qs_sophia_each()) return qs_outputs_pointer();
+#endif
 #ifdef SOPHIA_TARGET_POINTER
 	const struct sf_r20_limits* l = running ? sf_r20_panel_limits(&session) : NULL;
 	if (l && l->press_granted) mask |= QS_SOPHIA_STEPS_VERTICAL | QS_SOPHIA_STEPS_HORIZONTAL;
@@ -488,7 +492,8 @@ static int workspaces(const struct sophia_sf_indicators* v) {
 		    e.action,
 		    e.state_bits,
 		    (const char*) e.label.data,
-		    e.label.size
+		    e.label.size,
+		    e.output_id
 		};
 	}
 	workspaces_generation = v->generation;
@@ -594,7 +599,7 @@ static int commit(struct picture* bar, struct picture* popout) {
 	}
 	if (!sophia_ss_panel_has_credit(&panel)) return 0;
 	if (most > MAX_TARGETS) most = MAX_TARGETS;
-	count = host.targets(host.self, generation, shown_generation, popout != NULL, found, most);
+	count = host.targets(host.self, BAR, generation, shown_generation, popout != NULL, found, most);
 	if (count > most) count = most;
 	c->grant_connection_epoch = sites[BAR].grant_connection_epoch;
 	c->grant_content_epoch = sites[BAR].grant_content_epoch;
@@ -798,10 +803,17 @@ int qs_sophia_start(const struct qs_sophia_host* h) {
 #else
 	config.offer = sophia_panel_hello();
 #endif
+#ifdef QS_SOPHIA_OUTPUT_BAR
+	if (qs_sophia_each()) config.offer = sophia_ob_hello(1);
+#endif
 	config.object_storage = malloc(OBJECTS);
 	if (!storage || !config.object_storage
 	    || sophia_ss_open_attached(&session, &qs_login.role, qs_login.root, &config, storage, bytes))
 		return fail("the shell session did not start");
+#ifdef QS_SOPHIA_OUTPUT_BAR
+	if (qs_sophia_each())
+		qs_outputs_start(&session, h, (uint32_t) thickness, qs_login.sources, qs_login.source_count);
+#endif
 	running = 1;
 	return sophia_ss_poll_fd(&session);
 }
@@ -833,6 +845,13 @@ int qs_sophia_turn(void) {
 	if (sophia_ss_dispatch(&session, fd.revents, 1 << 20, now_ms()))
 		return fail("the connection ended");
 	if (sophia_ss_state(&session) != SOPHIA_SS_READY) return 0;
+#ifdef QS_SOPHIA_OUTPUT_BAR
+	if (qs_sophia_each()) {
+		status = qs_outputs_step();
+		retry_at = qs_outputs_retry();
+		return status;
+	}
+#endif
 	if (check_tickets()) return -1;
 	while (!sophia_ss_event(&session, &e) && !(status = event(e)))
 		if (sophia_ss_consume(&session)) return fail("the connection ended");
@@ -845,9 +864,23 @@ int qs_sophia_turn(void) {
 	return 0;
 }
 
-void qs_sophia_dirty(uint32_t surface) { dirty[surface] = 1; }
+void qs_sophia_dirty(uint32_t surface) {
+#ifdef QS_SOPHIA_OUTPUT_BAR
+	if (qs_sophia_each()) {
+		qs_outputs_dirty(surface);
+		return;
+	}
+#endif
+	dirty[surface] = 1;
+}
 
 void qs_sophia_popout(const struct qs_sophia_popout* popout) {
+#ifdef QS_SOPHIA_OUTPUT_BAR
+	if (qs_sophia_each()) {
+		qs_outputs_popout(popout);
+		return;
+	}
+#endif
 	wanted = popout ? *popout : (struct qs_sophia_popout) {0};
 }
 

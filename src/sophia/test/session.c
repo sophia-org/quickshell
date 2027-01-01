@@ -409,6 +409,7 @@ static void on_workspaces(void* self, const struct qs_sophia_workspace* list, ui
 }
 static uint32_t on_targets(
     void* self,
+    uint32_t bar,
     uint64_t version,
     uint64_t shown,
     int popout,
@@ -419,6 +420,7 @@ static uint32_t on_targets(
 	(void) version;
 	(void) shown;
 	(void) max;
+	CHECK(bar == BAR);
 	uint32_t n = 0;
 	if (popout) out[n++] = (struct qs_sophia_target) {POPOUT, 20, 0, 0, 5, 5, 0, seen.follows};
 	out[n++] = (struct qs_sophia_target) {BAR, 10, 0, 0, 5, 5, 0, 0};
@@ -513,7 +515,7 @@ static void action(uint64_t allocation_id, uint64_t target, uint16_t kind) {
 	a->target_id = target;
 }
 static void want(uint64_t id) {
-	const struct qs_sophia_popout p = {id, 300, 6, 200, 100};
+	const struct qs_sophia_popout p = {id, 300, 6, 200, 100, BAR};
 	qs_sophia_popout(id ? &p : NULL);
 }
 
@@ -707,7 +709,7 @@ static void taken_away(void) {
 
 static void refused(void) {
 	const uint64_t before = fake.next_allocation;
-	const struct qs_sophia_popout large = {12, 0, 0, 1025, 10};
+	const struct qs_sophia_popout large = {12, 0, 0, 1025, 10, BAR};
 	want(11);
 	settle(0);
 	answer(REFUSED);

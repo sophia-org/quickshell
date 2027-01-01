@@ -34,7 +34,9 @@ qt_add_library(quickshell-sophia STATIC
 	panel_window.cpp
 	popup_window.cpp
 	connection.cpp
+	screen.cpp
 	session.c
+	outputs.c
 	login.c
 	launcher.c
 	launcher_connection.cpp
@@ -47,7 +49,7 @@ target_link_libraries(quickshell-sophia PRIVATE quickshell-service-sophia)
 
 add_library(quickshell-sophia-init OBJECT init.cpp)
 
-target_link_libraries(quickshell-sophia PRIVATE Qt::Core Qt::Gui Qt::Quick Qt::Qml quickshell-window quickshell-core)
+target_link_libraries(quickshell-sophia PRIVATE Qt::Core Qt::Gui Qt::GuiPrivate Qt::Quick Qt::Qml quickshell-window quickshell-core)
 target_link_libraries(quickshell-sophia-init PRIVATE Qt::Quick Qt::Qml)
 
 # Stand-ins for modules this build leaves out, so that a shell written for

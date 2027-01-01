@@ -119,6 +119,7 @@ int qs_sophia_turn() {
 	s.generation++;
 	auto count = s.host.targets(
 	    s.host.self,
+	    QS_SOPHIA_BAR,
 	    s.generation,
 	    s.shown,
 	    static_cast<int>(!s.popout.isNull()),

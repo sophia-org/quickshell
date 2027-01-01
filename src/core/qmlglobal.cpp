@@ -118,6 +118,8 @@ void QuickshellTracked::updateScreens() {
 	auto newScreens = QList<QuickshellScreenInfo*>();
 
 	for (auto* newScreen: screens) {
+		// Set by a platform module on a screen that only Qt needs.
+		if (newScreen->property("qsHidden").toBool()) continue;
 		for (auto i = 0; i < this->screens.length(); i++) {
 			auto* oldScreen = this->screens[i];
 			if (newScreen == oldScreen->screen) {

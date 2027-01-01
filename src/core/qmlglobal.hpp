@@ -73,7 +73,7 @@ public:
 	static void init();
 	static QuickshellTracked* instance();
 
-private slots:
+public slots:
 	void updateScreens();
 
 signals:

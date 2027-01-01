@@ -16,13 +16,16 @@ class SophiaWorkspace {
 	Q_GADGET;
 	QML_VALUE_TYPE(sophiaWorkspace);
 	Q_PROPERTY(QString name MEMBER name);
-	/// If it is the one on this screen.
+	/// If it is the one on its screen.
 	Q_PROPERTY(bool active MEMBER active);
 	Q_PROPERTY(bool occupied MEMBER occupied);
 	Q_PROPERTY(bool urgent MEMBER urgent);
+	/// The name of the screen that it is on, as in @@Quickshell.ShellScreen.name.
+	Q_PROPERTY(QString screen MEMBER screen);
 
 public:
 	QString name;
+	QString screen;
 	bool active = false;
 	bool occupied = false;
 	bool urgent = false;
@@ -48,7 +51,7 @@ signals:
 	void changed();
 };
 
-///! The workspaces of the bar's screen, from Sophia.
+///! The workspaces of every screen with a bar, from Sophia.
 /// To let the user go to one, put a @@SophiaWorkspaceArea over what shows it.
 class SophiaWorkspaces: public QObject {
 	Q_OBJECT;

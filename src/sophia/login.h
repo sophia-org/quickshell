@@ -14,6 +14,11 @@
 #include "sophia_9p_client.h"
 #include "sophia_launch_auth.h"
 #include "sophia_shell_panel.h"
+/* Only an SDK with the trial of a bar on each output has this. */
+#if __has_include("sophia_shell_output_bar.h")
+#include "sophia_shell_output_bar.h"
+#define QS_SOPHIA_OUTPUT_BAR
+#endif
 
 enum { MSIZE = 8192, REPLY_MS = 5000 };
 
@@ -24,6 +29,11 @@ struct qs_login {
 	uint32_t root;
 	/* The pixels that Session lent, SOPHIA_PANEL_BYTES of them. */
 	void* source;
+#ifdef QS_SOPHIA_OUTPUT_BAR
+	/* Where each output has a bar, these instead, each of as many. */
+	uint8_t* sources[SOPHIA_OB_MAX_SOURCES];
+	uint32_t source_count;
+#endif
 };
 extern struct qs_login qs_login;
 

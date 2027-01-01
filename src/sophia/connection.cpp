@@ -1,4 +1,6 @@
 #include "connection.hpp"
+#include <algorithm>
+#include <array>
 #include <csignal>
 #include <cstring>
 #include <utility>
@@ -6,6 +8,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <qcoreapplication.h>
+#include <qguiapplication.h>
 #include <qimage.h>
 #include <qlogging.h>
 #include <qobject.h>
@@ -14,6 +17,7 @@
 #include <qquickwindow.h>
 #include <qrect.h>
 #include <qregion.h>
+#include <qscreen.h>
 #include <qset.h>
 #include <qsize.h>
 #include <qsocketnotifier.h>
@@ -29,6 +33,7 @@
 #include "../window/proxywindow.hpp"
 #include "panel_window.hpp"
 #include "popup_window.hpp"
+#include "screen.hpp"
 #include "services/client.hpp"
 #include "services/pointer.hpp"
 #include "services/workspaces.hpp"
@@ -48,6 +53,8 @@ SophiaConnection::SophiaConnection() {
 }
 
 namespace {
+
+constexpr auto BARS = std::array<uint32_t, 3> {QS_SOPHIA_BAR, QS_SOPHIA_BAR_2, QS_SOPHIA_BAR_3};
 
 // In Sophia's sandbox the bar is process 1, and Session signs in no other
 // process. Process 1 adopts what detached and stopped commands leave behind,
@@ -111,6 +118,13 @@ void SophiaConnection::prepare() {
 		stopping->setEnabled(false);
 		self->quit(0);
 	});
+
+	if (qs_sophia_each() == 0 || isLauncher()) return;
+	// There is no screen, and so no panel, before Sophia says which outputs there are.
+	SophiaScreen::hideOthers();
+	QTimer::singleShot(0, self, [self] {
+		if (self->start()) self->turn();
+	});
 }
 
 void SophiaConnection::quit(int code) {
@@ -129,12 +143,16 @@ void SophiaConnection::quit(int code) {
 
 void SophiaConnection::offer(SophiaPanelWindow* panel) {
 	if (this->failed || !isLaunched() || isLauncher()) return;
-	if (!this->offered.contains(panel)) {
+	if (panel != nullptr && !this->offered.contains(panel)) {
 		this->offered.append(panel);
 		QObject::connect(panel, &QObject::destroyed, this, [this] {
 			this->offer(static_cast<SophiaPanelWindow*>(nullptr));
 		});
 	}
+	this->chooseLater();
+}
+
+void SophiaConnection::chooseLater() {
 	if (this->choosing) return;
 	// Later, because the first offer comes before the event loop runs, when
 	// exit() has no effect, and because a reload swaps panels in one go.
@@ -158,46 +176,76 @@ void SophiaConnection::choose() {
 	};
 
 	this->offered.removeIf([](const auto& panel) { return panel == nullptr; });
-	SophiaPanelWindow* next = qualifies(this->bar) ? this->bar.data() : nullptr;
-	for (const auto& panel: this->offered) {
-		if (next == nullptr && qualifies(panel)) next = panel;
+	const auto each = qs_sophia_each() != 0;
+	auto next = std::array<SophiaPanelWindow*, BARS.size()>();
+	for (size_t i = 0; i < BARS.size(); i++) {
+		const auto& s = this->surfaces.at(BARS.at(i));
+		if (each ? s.screen == nullptr : i != 0) continue;
+		auto fits = [&](SophiaPanelWindow* panel) {
+			return qualifies(panel) && (!each || s.screen->shows(panel->backingWindow()));
+		};
+		if (fits(s.panel)) next.at(i) = s.panel;
+		for (const auto& panel: this->offered) {
+			if (next.at(i) == nullptr && fits(panel)) next.at(i) = panel;
+		}
+		for (const auto& panel: this->offered) {
+			if (!panel->isVisibleDirect() || panel == next.at(i)) continue;
+			if (each && !s.screen->shows(panel->backingWindow())) continue;
+			// On a reload the new bar waits for the old engine's to go.
+			if (!qualifies(panel) || qmlEngine(panel.data()) == qmlEngine(next.at(i))) {
+				panel->warnNotShown();
+			}
+		}
 	}
-	for (const auto& panel: this->offered) {
-		if (!panel->isVisibleDirect() || panel == next) continue;
-		// On a reload the new bar waits for the old engine's to go.
-		if (!qualifies(panel) || qmlEngine(panel.data()) == qmlEngine(next)) panel->warnNotShown();
-	}
-	if (next != nullptr && next == this->bar) return;
 
-	if (this->bar != nullptr) {
-		QObject::disconnect(this->bar, &SophiaPanelWindow::frame, this, nullptr);
-		this->bar->setShown(false);
-	}
-	this->bar = next;
-
-	if (next == nullptr) {
+	// First those that leave, as a panel can go from one screen to another.
+	auto changed = false;
+	for (size_t i = 0; i < BARS.size(); i++) {
+		auto& s = this->surfaces.at(BARS.at(i));
+		if (next.at(i) != nullptr && next.at(i) == s.panel) continue;
+		this->leave(BARS.at(i));
+		if (next.at(i) != nullptr || !std::exchange(s.hasPanel, false)) continue;
 		// The bar is hidden or gone: show nothing in its place, with no targets.
-		if (!this->hasBar) return;
-		this->hasBar = false;
-		this->surfaces[QS_SOPHIA_BAR].picture = QImage();
-		this->surfaces[QS_SOPHIA_BAR].places.clear();
-		qs_sophia_dirty(QS_SOPHIA_BAR);
-		this->offer(static_cast<SophiaPopupWindow*>(nullptr));
-		this->turn();
-		return;
+		s.picture = QImage();
+		s.places.clear();
+		qs_sophia_dirty(BARS.at(i));
+		changed = true;
 	}
-
-	this->hasBar = true;
-	if (this->readable == nullptr && !this->start()) return;
-	QObject::connect(next, &SophiaPanelWindow::frame, this, [this](const QImage& image) {
-		this->onFrame(QS_SOPHIA_BAR, image);
-	});
-	const auto grant = this->surfaces[QS_SOPHIA_BAR].grant;
-	if (grant.isValid()) next->setGrantedSize(grant);
-	next->setShown(true);
+	for (size_t i = 0; i < BARS.size(); i++) {
+		const auto surface = BARS.at(i);
+		auto& s = this->surfaces.at(surface);
+		auto* panel = next.at(i);
+		if (panel == nullptr || panel == s.panel) continue;
+		s.panel = panel;
+		s.hasPanel = true;
+		changed = true;
+		if (this->readable == nullptr && !this->start()) return;
+		QObject::connect(panel, &SophiaPanelWindow::frame, this, [this, surface](const QImage& image) {
+			this->onFrame(surface, image);
+		});
+		if (s.grant.isValid()) panel->setGrantedSize(s.grant);
+		panel->setShown(true);
+	}
+	if (!changed) return;
 	// A popup may have been shown before its bar was chosen.
 	this->offer(static_cast<SophiaPopupWindow*>(nullptr));
 	this->turn();
+}
+
+void SophiaConnection::leave(uint32_t surface) {
+	auto& panel = this->surfaces.at(surface).panel;
+	if (panel != nullptr) {
+		QObject::disconnect(panel, &SophiaPanelWindow::frame, this, nullptr);
+		panel->setShown(false);
+	}
+	panel = nullptr;
+}
+
+uint32_t SophiaConnection::barOf(const QObject* panel) const {
+	for (const auto surface: BARS) {
+		if (panel != nullptr && this->surfaces.at(surface).panel == panel) return surface;
+	}
+	return QS_SOPHIA_MOST_SURFACES;
 }
 
 void SophiaConnection::offer(SophiaPopupWindow* popup) {
@@ -229,13 +277,15 @@ struct qs_sophia_popout SophiaConnection::place(SophiaPopupWindow* popup) const 
 	else if (!gravity.testFlag(Edges::Right)) x -= size.width() / 2;
 	if (gravity.testFlag(Edges::Top)) y -= size.height();
 	else if (!gravity.testFlag(Edges::Bottom)) y -= size.height() / 2;
+	const auto bar = this->barOf(anchor->bindableProxyWindow().value());
 
 	return {
 	    .id = 0,
 	    .x = static_cast<uint32_t>(qMax(0, x)),
-	    .gap = static_cast<uint32_t>(qMax(0, y - this->bar->height())),
+	    .gap = static_cast<uint32_t>(qMax(0, y - this->surfaces.at(bar).panel->height())),
 	    .width = static_cast<uint32_t>(size.width()),
 	    .height = static_cast<uint32_t>(size.height()),
+	    .bar = bar,
 	};
 }
 
@@ -245,12 +295,13 @@ void SophiaConnection::arrange() {
 
 	this->popups.removeIf([](const auto& popup) { return popup == nullptr; });
 	SophiaPopupWindow* next = nullptr;
+	const auto noBar = std::ranges::all_of(this->surfaces, [](const auto& s) { return s.panel == nullptr; });
 	const auto shown = this->popups;
 	for (auto it = shown.crbegin(); it != shown.crend(); ++it) {
 		// With no bar yet, or between two of them, a popup waits for the next.
-		if (*it == nullptr || this->bar == nullptr) continue;
+		if (*it == nullptr || noBar) continue;
 		auto* parent = (*it)->anchor()->bindableProxyWindow().value();
-		if (parent == nullptr || parent != this->bar.data()) {
+		if (this->barOf(parent) == QS_SOPHIA_MOST_SURFACES) {
 			qWarning() << "Sophia shows a popup on the bar only, not" << it->data();
 			(*it)->dismiss();
 		} else if ((*it)->implicitWidth() <= 0 || (*it)->implicitHeight() <= 0) {
@@ -267,7 +318,8 @@ void SophiaConnection::arrange() {
 	                    : next == this->popup && wanted.x == this->popupPlace.x
 	                          && wanted.gap == this->popupPlace.gap
 	                          && wanted.width == this->popupPlace.width
-	                          && wanted.height == this->popupPlace.height)
+	                          && wanted.height == this->popupPlace.height
+	                          && wanted.bar == this->popupPlace.bar)
 	{
 		return;
 	}
@@ -302,6 +354,7 @@ void SophiaConnection::arrange() {
 bool SophiaConnection::start() {
 	const qs_sophia_host host = {
 	    .self = this,
+	    .outputs = &SophiaConnection::outputs,
 	    .granted = &SophiaConnection::granted,
 	    .closed = &SophiaConnection::closed,
 	    .workspaces = &SophiaConnection::workspaces,
@@ -370,6 +423,37 @@ void SophiaConnection::onFrame(uint32_t surface, const QImage& image) {
 	this->turn();
 }
 
+void SophiaConnection::outputs(void* self, const qs_sophia_output* list, uint32_t count) {
+	auto* that = static_cast<SophiaConnection*>(self);
+	auto gone = QList<SophiaScreen*>();
+	for (const auto surface: BARS) {
+		const auto* end = list + count; // NOLINT
+		const auto* output = std::find_if(list, end, [surface](const auto& o) {
+			return o.surface == surface;
+		});
+		auto& s = that->surfaces.at(surface);
+		const auto binding = output == end ? 0 : output->binding;
+		if (binding == s.binding) continue;
+		if (s.screen != nullptr) gone.append(s.screen);
+		that->leave(surface);
+		s = {};
+		s.binding = binding;
+		if (binding == 0) continue;
+		const auto size = QSize(static_cast<int>(output->width), static_cast<int>(output->height));
+		s.screen = SophiaScreen::add(output->id, size);
+	}
+	// A window without a screen of its own goes to the primary one, which is the first
+	// that stays. The windows of one that goes are moved there too.
+	for (const auto surface: BARS) {
+		if (that->surfaces.at(surface).screen == nullptr) continue;
+		that->surfaces.at(surface).screen->makePrimary();
+		break;
+	}
+	for (auto* screen: gone) SophiaScreen::remove(screen);
+	that->chooseLater();
+	that->offer(static_cast<SophiaPopupWindow*>(nullptr));
+}
+
 void SophiaConnection::granted(void* self, uint32_t surface, uint32_t width, uint32_t height) {
 	auto* that = static_cast<SophiaConnection*>(self);
 	const auto grant = QSize(static_cast<int>(width), static_cast<int>(height));
@@ -378,9 +462,10 @@ void SophiaConnection::granted(void* self, uint32_t surface, uint32_t width, uin
 		if (that->popup != nullptr) that->popup->setGrantedSize(grant);
 		return;
 	}
-	if (that->bar == nullptr) return;
-	that->bar->setGrantedSize(grant);
-	that->bar->resend();
+	auto& panel = that->surfaces.at(surface).panel;
+	if (panel == nullptr) return;
+	panel->setGrantedSize(grant);
+	panel->resend();
 }
 
 void SophiaConnection::closed(void* self, uint64_t id) {
@@ -408,10 +493,15 @@ void SophiaConnection::workspaces(void* self, const qs_sophia_workspace* list, u
 		to.urgent = (from.state & QS_SOPHIA_URGENT) != 0;
 		to.id = from.id;
 		to.action = from.action;
+		to.screen = qs_sophia_each() != 0 ? SophiaScreen::nameOf(from.output)
+		                                  : QGuiApplication::primaryScreen()->name();
 		next.append(to);
 	}
 	// The targets carry the ids, which can change where the picture does not.
-	if (services::WorkspaceFeed::instance()->set(next) && that->bar != nullptr) that->bar->resend();
+	if (!services::WorkspaceFeed::instance()->set(next)) return;
+	for (const auto& s: that->surfaces) {
+		if (s.panel != nullptr) s.panel->resend();
+	}
 }
 
 void SophiaConnection::paint(
@@ -441,7 +531,8 @@ void SophiaConnection::paint(
 
 QQuickWindow* SophiaConnection::window(uint32_t surface) const {
 	if (surface == QS_SOPHIA_POPOUT) return this->popup ? this->popup->backingWindow() : nullptr;
-	return this->bar ? this->bar->backingWindow() : nullptr;
+	const auto& panel = this->surfaces.at(surface).panel;
+	return panel ? panel->backingWindow() : nullptr;
 }
 
 void SophiaConnection::collect(uint32_t surface) {
@@ -530,6 +621,7 @@ quint64 SophiaConnection::idFor(QQuickItem* item, qsizetype part) {
 
 uint32_t SophiaConnection::targets(
     void* self,
+    uint32_t bar,
     uint64_t generation,
     uint64_t shown,
     int popout,
@@ -537,12 +629,13 @@ uint32_t SophiaConnection::targets(
     uint32_t max
 ) {
 	auto* that = static_cast<SophiaConnection*>(self);
+	auto& sent = that->surfaces.at(bar).sent;
 	// One picture is on its way at a time, so only the shown one still counts.
-	that->sent.removeIf([shown](auto entry) { return entry.key() != shown; });
+	sent.removeIf([shown](auto entry) { return entry.key() != shown; });
 	// The popout's come first, so that the bar's cannot crowd them out.
 	auto places = QList<Place>();
 	if (popout != 0) places = that->surfaces[QS_SOPHIA_POPOUT].painted;
-	places += that->surfaces[QS_SOPHIA_BAR].painted;
+	places += that->surfaces.at(bar).painted;
 	if (places.size() > max) {
 		static auto warned = false; // NOLINT
 		if (!std::exchange(warned, true)) {
@@ -552,14 +645,25 @@ uint32_t SophiaConnection::targets(
 		places.resize(max);
 	}
 	for (qsizetype i = 0; i < places.size(); i++) out[i] = places.at(i).target;
-	that->sent.insert(generation, places);
+	sent.insert(generation, places);
 	return static_cast<uint32_t>(places.size());
+}
+
+const QList<SophiaConnection::Place>* SophiaConnection::frame(quint64 generation) const {
+	for (const auto& s: this->surfaces) {
+		const auto it = s.sent.constFind(generation);
+		if (it != s.sent.cend()) return &*it;
+	}
+	return nullptr;
 }
 
 void SophiaConnection::click(void* self, uint64_t generation, uint64_t id) {
 	auto* that = static_cast<SophiaConnection*>(self);
 
-	for (const auto& place: that->sent.value(generation)) {
+	const auto* frame = that->frame(generation);
+	if (frame == nullptr) return;
+	// A copy, because the click can change anything.
+	for (const auto& place: QList(*frame)) {
 		if (place.target.id != id || place.target.action != 0) continue;
 		auto* window = that->window(place.target.surface);
 		if (window == nullptr) return;
@@ -580,8 +684,8 @@ void SophiaConnection::click(void* self, uint64_t generation, uint64_t id) {
 
 const SophiaConnection::Place*
 SophiaConnection::pointerPlace(uint64_t generation, uint64_t id) const {
-	const auto sent = this->sent.constFind(generation);
-	if (sent == this->sent.cend()) return nullptr;
+	const auto* sent = this->frame(generation);
+	if (sent == nullptr) return nullptr;
 	auto it = std::ranges::find_if(*sent, [id](const Place& place) {
 		return place.target.id == id && place.target.pointer != 0;
 	});
