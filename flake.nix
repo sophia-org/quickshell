@@ -2,7 +2,7 @@
   inputs = {
     nixpkgs.url = "nixpkgs/nixos-unstable";
     sophia-desktop-sdk-c = {
-      url = "github:sophia-org/sophia-desktop-sdk-c/eb74b371e0603c188ad29ec7504cab5147739650";
+      url = "github:sophia-org/sophia-desktop-sdk-c/d6945183573de4c69fb05979fb771178ee7e5de7";
       flake = false;
     };
   };
